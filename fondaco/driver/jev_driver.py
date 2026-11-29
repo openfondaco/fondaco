@@ -376,9 +376,20 @@ class _LiveJevOps:
             return None
 
     def read_payment_methods(self) -> list[dict]:
-        from .payment_extract import methods_from_actions
-        page = self._b.observe(screenshot=False)
-        return methods_from_actions(page.get("actions", []))
+        from .payment_extract import PAYMENT_JS, methods_from_actions, normalize_methods
+        # Scroll to top so the express-checkout wallets (often above the fold) render.
+        try:
+            self._b.evaluate("window.scrollTo(0, 0)")
+            time.sleep(0.4)
+        except Exception:
+            pass
+        dom: list = []
+        try:
+            dom = self._b.evaluate(PAYMENT_JS) or []  # whole-document (sees iframes)
+        except Exception:
+            dom = []
+        obs = methods_from_actions(self._b.observe(screenshot=False).get("actions", []))
+        return normalize_methods(list(dom) + obs)
 
     def read_total_llm(self) -> Optional[float]:
         page = self._b.observe(screenshot=False)

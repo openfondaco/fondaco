@@ -1,6 +1,21 @@
 import pytest
 
-from fondaco.driver.payment_extract import classify_payment_label, methods_from_actions
+from fondaco.driver.payment_extract import classify_payment_label, methods_from_actions, normalize_methods
+
+
+def test_normalize_dedupes_and_drops_raw_when_wallet_present():
+    merged = normalize_methods([
+        {"kind": "shop-pay", "label": "Shop Pay"},
+        {"kind": "raw-pan-form", "label": "Card number"},
+        {"kind": "shop-pay", "label": "Shop Pay (dup)"},
+        {"kind": "paypal", "label": "PayPal"},
+    ])
+    kinds = {m["kind"] for m in merged}
+    assert kinds == {"shop-pay", "paypal"}  # dedup + raw dropped
+
+
+def test_normalize_keeps_raw_when_only_card():
+    assert normalize_methods([{"kind": "raw-pan-form", "label": "Card number"}]) == [{"kind": "raw-pan-form", "label": "Card number"}]
 
 
 @pytest.mark.parametrize("text,kind", [
