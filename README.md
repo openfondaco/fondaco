@@ -6,10 +6,16 @@ a purchase on an arbitrary merchant, under your spending policy, **with you
 authenticating every payment**.
 
 Fondaco is a Python library + an agent-facing [MCP](https://modelcontextprotocol.io)
-server, built on [browser-use](https://github.com/browser-use/browser-use). You
-run it on your own machine, with your own card. It is **not a business, not a
-payment service, and never holds anyone else's card.** Think `yt-dlp`, not a SaaS:
-ship the code, you run it.
+server. You run it on your own machine, with your own card. It is **not a business,
+not a payment service, and never holds anyone else's card.** Think `yt-dlp`, not a
+SaaS: ship the code, you run it.
+
+**Pluggable browser engine.** Behind one `BrowserDriver` interface, Fondaco ships
+two engines: **jev-ultrafast** (TypeSafe — the default; indexed-action, screenshot-
+free, drives a real checkout in seconds) and **browser-use** (the fallback; vision-
+based, self-launching). jev needs a Chrome reachable over CDP + a `TYPESAFE_API_KEY`;
+if either is missing, Fondaco falls back to browser-use automatically. Pick one with
+`--engine {jev,browseruse}`.
 
 ```
 agent ──checkout()──▶ Fondaco ──browser-use──▶ real browser ──▶ "order placed"
