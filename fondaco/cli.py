@@ -43,15 +43,18 @@ def _load_constraints(policy_path: str | None) -> CheckoutConstraints:
     return CheckoutConstraints(policy=[policy], prefs=prefs)
 
 
-def _build_engine():
+def _build_engine(engine: str = "jev"):
+    import sys
+
     from .checkout.engine import CheckoutEngine
-    from .driver.browseruse_driver import BrowserUseDriver
+    from .driver.factory import FALLBACK_ENGINE, make_driver_factory
 
-    async def factory(allowlist, _target):
-        driver = BrowserUseDriver(allowlist, headless=False)
-        await driver.init()
-        return driver
-
+    factory = make_driver_factory(
+        primary=engine,
+        fallback=FALLBACK_ENGINE if engine != FALLBACK_ENGINE else None,
+        headless=False,
+        log=lambda m: print(m, file=sys.stderr),
+    )
     return CheckoutEngine(factory)
 
 
@@ -61,11 +64,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_serve = sub.add_parser("serve", help="start the MCP server on stdio")
     p_serve.add_argument("--policy")
+    p_serve.add_argument("--engine", choices=["jev", "browseruse"], default="jev", help="browser engine (default: jev, falls back to browseruse)")
 
     p_spike = sub.add_parser("spike", help="live checkout spike on a real merchant")
     p_spike.add_argument("url")
     p_spike.add_argument("--query")
     p_spike.add_argument("--policy")
+    p_spike.add_argument("--engine", choices=["jev", "browseruse"], default="jev")
     p_spike.add_argument("--headful", action="store_true", default=True)
 
     p_policy = sub.add_parser("policy", help="policy tools")
@@ -98,8 +103,8 @@ def main(argv: list[str] | None = None) -> int:
         from .mcp.server import serve_stdio
 
         constraints = _load_constraints(args.policy)
-        engine = _build_engine()
-        print("[fondaco] MCP server listening on stdio (tool: checkout)", file=sys.stderr)
+        engine = _build_engine(args.engine)
+        print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {args.engine})", file=sys.stderr)
         asyncio.run(serve_stdio(engine, lambda: constraints))
         return 0
 
@@ -107,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         from .spike import run_spike
 
         constraints = _load_constraints(args.policy)
-        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False))
+        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=args.engine))
         print(json.dumps(_to_jsonable(report), indent=2))
         return 0 if report.result.status == "RECEIPT" else 1
 

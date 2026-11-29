@@ -36,19 +36,21 @@ async def run_spike(
     query: Optional[str] = None,
     headless: bool = False,
     engine: Optional[CheckoutEngine] = None,
+    engine_name: str = "jev",
     wait_for_human: Optional[Callable[[], Awaitable[None]]] = None,
     log: Callable[[str], None] = print,
 ) -> SpikeReport:
     target = ProductQuery(start_url=merchant_url, query=query) if query else CartUrl(url=merchant_url)
 
     if engine is None:
-        from .driver.browseruse_driver import BrowserUseDriver
+        from .driver.factory import FALLBACK_ENGINE, make_driver_factory
 
-        async def factory(allowlist, _target):
-            driver = BrowserUseDriver(allowlist, headless=headless)
-            await driver.init()
-            return driver
-
+        factory = make_driver_factory(
+            primary=engine_name,
+            fallback=FALLBACK_ENGINE if engine_name != FALLBACK_ENGINE else None,
+            headless=headless,
+            log=log,
+        )
         engine = CheckoutEngine(factory)
 
     log(f"[spike] allowlist (from policy): {', '.join(allowlist_from_policy(constraints.policy)) or '<empty — nothing will load>'}")
