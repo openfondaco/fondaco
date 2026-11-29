@@ -1,0 +1,29 @@
+{
+  "name": "fondaco",
+  "version": "0.0.1",
+  "description": "Self-hosted, open-source library + MCP server that lets an AI agent complete a checkout in a real browser, under a spending policy, with a human authenticating each payment.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./mcp": "./src/mcp/server.ts"
+  },
+  "bin": {
+    "fondaco": "./src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "spike": "bun run scripts/spike.ts"
+  },
+  "keywords": ["agent", "checkout", "mcp", "browser-automation", "commerce", "self-hosted"],
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "@types/node": "^22.0.0"
+  },
+  "optionalDependencies": {
+    "@browserbasehq/stagehand": "*",
+    "@modelcontextprotocol/sdk": "*"
+  },
+  "comment": "stagehand + MCP SDK are optional: the core + tests run on a mock driver with no install. Install them to run the live spike / MCP server."
+}

@@ -2,6 +2,8 @@
 
 **The goal:** a coding agent builds Fondaco v1 to the success criteria below **without asking the user a single question.** Every decision is already made (see Decisions). If something seems ambiguous, take the documented default and record the assumption in the PR — do not stop to ask.
 
+> **New session? Read `CONTEXT.md` first** for the full background and the why behind every decision, then this file for what to build. Don't re-litigate decisions already made there.
+
 ## Autonomy boundary (read first)
 The **build** is fully autonomous. Exactly ONE thing cannot be: a live real-card checkout on a real merchant (SPE-198) needs the user's own card, device, and a 3DS tap — that is physically not automatable and is not part of this goal's "done."
 
@@ -16,6 +18,19 @@ So v1-done = **everything built and green against a local mock-merchant fixture*
 
 ## What Fondaco is
 Open-source (MIT), self-hosted TypeScript library + agent-facing MCP server. An AI agent calls `checkout(target, constraints)`; Fondaco drives a real browser (Stagehand v3) toward "order placed" on an arbitrary merchant, under a spending policy, with a human authenticating each payment. Not a business, not a payment service — the user runs it on their own machine with their own card.
+
+## Checkout flow — what the Driver must actually do
+This is the core mechanic. Against the `BrowserDriver` interface (so it runs on the mock merchant in tests), `checkout()` executes:
+1. **Open** the start URL (from `target`: a merchant home, a product URL, or a cart URL).
+2. **Search** for the product (when `target` is a product query) and **pick the right result** — match on title + price/variant, not just the first hit; if ambiguous, return `needs_approval` with the candidates for the human to pick.
+3. **Add to cart** and go to the cart/checkout.
+4. **Fill the forms** — shipping + contact from the vault prefs (never invent data; if a required field has no pref, pause to the human).
+5. **Select the payment method** — prefer the native saved-card / Apple Pay / Link button; NEVER fill a raw PAN/CVV field (the no-PAN invariant blocks it). If only a raw-PAN form exists, return `needs_manual`.
+6. **Extract the order total + line items** → build the `PurchaseIntent`.
+7. **Pre-payment gate** — `evaluatePolicy(intent)`; `denied` hard-stops, otherwise proceed to the payment step, which pauses to the human (`needs_approval`) for authentication/3DS.
+8. **Resume + confirm settlement** — on `resume_after_approval`, finish and report `paid` only on a confirmed settlement signal (not DOM "placed").
+
+Every navigation is checked against the policy allowlist first (SPE-201). The live run of steps 1-5 on a REAL merchant is the human-gated spike (SPE-198); all of it is proven on the mock merchant without a real card.
 
 ## Decisions (pre-made — do NOT re-litigate or ask)
 1. **Shape:** autonomous no-PAN checkout (not cart-handoff). Kept knowingly.
