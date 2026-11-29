@@ -282,7 +282,9 @@ class BrowserUseDriver(BaseBrowserDriver):
             _OrderSummary,
         )
         return OrderSummary(
-            merchant_domain=_s(data.get("merchant_domain")) or _host(self.current_url()),
+            # Authoritative: the REAL host the browser is on is the safety signal
+            # (model-asserted domain is advisory).
+            merchant_domain=_host(self.current_url()),
             currency=_s(data.get("currency")) or "USD",
             total=_minor(data.get("total")),
             line_items=[OrderLineItem(title=_s(li.get("title")), qty=int(li.get("qty") or 1), amount=_minor(li.get("amount"))) for li in data.get("line_items", [])],

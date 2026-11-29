@@ -47,7 +47,8 @@ _KINDS: dict[str, PaymentMethodKind] = {
 
 _EXTRACT_PROMPT = (
     "From this checkout page text, return STRICT JSON with keys: merchant_domain (string), currency (ISO 4217), "
-    "total (number, grand total), line_items (array of {title, qty, amount}), required_fields (array of {name, label, "
+    "total (grand total as a decimal in MAJOR currency units, e.g. 17.42 for $17.42 — never in cents), "
+    "line_items (array of {title, qty, amount in major units}), required_fields (array of {name, label, "
     "pref_key} where pref_key is one of shipping.name/shipping.line1/shipping.line2/shipping.city/shipping.state/"
     "shipping.postal_code/shipping.country/contact.email/contact.phone), payment_methods (array of {kind in "
     "apple-pay/shop-pay/google-pay/paypal/link/saved-card/raw-pan-form/other, label}). Only the JSON object."
@@ -143,7 +144,9 @@ class JevDriver(BaseBrowserDriver):
     async def extract_order_summary(self) -> OrderSummary:
         data = self._state if self._state is not None else self._o().extract()
         return OrderSummary(
-            merchant_domain=_s(data.get("merchant_domain")) or _host(self.current_url()),
+            # Authoritative: the REAL host the browser is on is the safety signal
+            # (model-asserted domain is advisory). Fixes brand-name extractions.
+            merchant_domain=_host(self.current_url()),
             currency=_s(data.get("currency")) or "USD",
             total=_minor(data.get("total")),
             line_items=[OrderLineItem(title=_s(li.get("title")), qty=int(li.get("qty") or 1), amount=_minor(li.get("amount"))) for li in data.get("line_items", [])],
