@@ -118,6 +118,22 @@ class JevDriver(BaseBrowserDriver):
         except Exception:
             return self._url
 
+    def model_calls(self) -> int:
+        """SPE-229: paid model.choose calls so far (0 for non-live ops)."""
+        return getattr(self._o(), "model_calls", 0)
+
+    def probe_coverage(self) -> dict:
+        """SPE-229: run the key-free DOM probe on the current page (live ops only).
+        Returns the raw dict for coverage.DomProbe; {} if unavailable."""
+        from .coverage import PROBE_JS
+        b = getattr(self._o(), "_b", None)
+        if b is None:
+            return {}
+        try:
+            return b.evaluate(PROBE_JS) or {}
+        except Exception:
+            return {}
+
     async def search(self, query: str) -> None:
         self._o().act_goal(f'Search the site for "{query}" and open the results.', self.allowlist)
 
@@ -269,6 +285,7 @@ class _LiveJevOps:
         from .flow_cache import FlowCache
         self._cache = FlowCache(flows_dir, enabled=flow_cache)
         self._domain = ""
+        self.model_calls = 0  # SPE-229: count paid model.choose calls for coverage
 
     def _browser(self, url: Optional[str] = None):
         import jev_ultrafast as j
@@ -326,6 +343,7 @@ class _LiveJevOps:
                     action = match_action(page["actions"], cached)
                     from_cache = action is not None
             if not from_cache and done_choice is None:
+                self.model_calls += 1
                 dec = choose(page, cur_goal, history)
                 choice, op = dec["choice"], dec["operation"]
                 if choice in ("DONE", "BLOCKED"):
