@@ -111,6 +111,23 @@ async def test_fill_fields_single_task_and_guards():
     assert calls2 == []
 
 
+def test_llm_config_from_args_and_env(monkeypatch):
+    # explicit args (e.g. route via OpenRouter)
+    d = BrowserUseDriver(["x"], model="openai/gpt-4o", base_url="https://openrouter.ai/api/v1", api_key="sk-or-test")
+    assert d._model == "openai/gpt-4o"
+    assert d._base_url == "https://openrouter.ai/api/v1"
+    assert d._api_key == "sk-or-test"
+
+    # env fallback
+    monkeypatch.setenv("FONDACO_MODEL", "anthropic/claude-3.5-sonnet")
+    monkeypatch.setenv("FONDACO_LLM_BASE_URL", "https://openrouter.ai/api/v1")
+    monkeypatch.setenv("FONDACO_LLM_API_KEY", "sk-or-env")
+    d2 = BrowserUseDriver(["x"])
+    assert d2._model == "anthropic/claude-3.5-sonnet"
+    assert d2._base_url == "https://openrouter.ai/api/v1"
+    assert d2._api_key == "sk-or-env"
+
+
 def _fd(name):
     from fondaco.driver.base import FieldDescriptor
 

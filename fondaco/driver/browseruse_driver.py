@@ -133,14 +133,24 @@ class BrowserUseDriver(BaseBrowserDriver):
         allowlist: list[str],
         *,
         headless: bool = False,
-        model: str = "gpt-5.4",
+        model: Optional[str] = None,
+        base_url: Optional[str] = None,
+        api_key: Optional[str] = None,
         user_data_dir: Optional[str] = None,
         max_steps: int = 20,
         runner: Optional[Runner] = None,
     ) -> None:
         super().__init__(allowlist)
+        import os
+
         self._headless = headless
-        self._model = model
+        # One LLM powers the engine (act/observe/extract). Route it anywhere that
+        # speaks the OpenAI API — OpenAI directly, or an aggregator like OpenRouter
+        # (set FONDACO_LLM_BASE_URL=https://openrouter.ai/api/v1 + FONDACO_LLM_API_KEY
+        # + FONDACO_MODEL=openai/gpt-4o). Fondaco's core needs no model.
+        self._model = model or os.environ.get("FONDACO_MODEL") or "gpt-5.4"
+        self._base_url = base_url or os.environ.get("FONDACO_LLM_BASE_URL")
+        self._api_key = api_key or os.environ.get("FONDACO_LLM_API_KEY")
         self._user_data_dir = user_data_dir
         self._max_steps = max_steps
         self._runner = runner  # test seam: bypass browser-use
@@ -165,7 +175,12 @@ class BrowserUseDriver(BaseBrowserDriver):
             from browser_use import Agent
             from browser_use.llm import ChatOpenAI
 
-            agent = Agent(task=task, llm=ChatOpenAI(model=self._model), browser=self._browser, output_model_schema=schema)
+            llm_kwargs = {"model": self._model}
+            if self._base_url:
+                llm_kwargs["base_url"] = self._base_url
+            if self._api_key:
+                llm_kwargs["api_key"] = self._api_key
+            agent = Agent(task=task, llm=ChatOpenAI(**llm_kwargs), browser=self._browser, output_model_schema=schema)
             history = await agent.run(max_steps=self._max_steps)
             out = history.structured_output
             data = out.model_dump() if out is not None else {"current_url": "", "note": history.final_result() or ""}
