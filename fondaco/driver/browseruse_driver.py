@@ -1,0 +1,284 @@
+"""The LIVE driver — browser-use (jev), IN-PROCESS. This is the payoff of the
+Python-native migration: no sidecar, no JSON-RPC. The checkout orchestrator calls
+these methods directly and browser-use runs in the same event loop.
+
+It subclasses BaseBrowserDriver, so the nav-allowlist and no-PAN guards are
+enforced before any action; browser-use's own allowed_domains is set from the
+policy allowlist as defence in depth. browser-use was chosen because its full-DOM
+/ injected-JS detection drives portal/drawer SPAs and reaches first-party hosted
+checkout past third-party wallet redirects (SPE-198 finding).
+
+Collapsing the per-method agent runs into one navigation task is SPE-210.
+"""
+from __future__ import annotations
+
+from typing import Awaitable, Callable, Optional
+
+from pydantic import BaseModel
+
+from .base import (
+    BaseBrowserDriver,
+    Challenge,
+    CvvRequired,
+    Failed,
+    FieldDescriptor,
+    OrderLineItem,
+    OrderSummary,
+    PaymentMethod,
+    PaymentMethodKind,
+    PlacedUnconfirmed,
+    ProductCandidate,
+    Settled,
+    SettlementSignal,
+)
+
+# Structured-output models for extractions (major units as displayed).
+
+
+class _Ack(BaseModel):
+    current_url: str = ""
+    note: str = ""
+
+
+class _Product(BaseModel):
+    title: str = ""
+    price: float = 0
+    currency: str = "USD"
+    variant: str = ""
+    url: str = ""
+
+
+class _Products(BaseModel):
+    products: list[_Product] = []
+    current_url: str = ""
+
+
+class _LineItem(BaseModel):
+    title: str = ""
+    qty: int = 1
+    amount: float = 0
+
+
+class _OrderSummary(BaseModel):
+    merchant_domain: str = ""
+    currency: str = "USD"
+    total: float = 0
+    line_items: list[_LineItem] = []
+    current_url: str = ""
+
+
+class _Field(BaseModel):
+    name: str = ""
+    label: str = ""
+    pref_key: str = ""
+    required: bool = True
+
+
+class _RequiredFields(BaseModel):
+    fields: list[_Field] = []
+    current_url: str = ""
+
+
+class _PayMethod(BaseModel):
+    kind: str = "other"
+    label: str = ""
+
+
+class _PaymentMethods(BaseModel):
+    methods: list[_PayMethod] = []
+    current_url: str = ""
+
+
+class _Settlement(BaseModel):
+    placed: bool = False
+    settled: bool = False
+    reference: str = ""
+    cvv_prompt: bool = False
+    declined: bool = False
+    challenge: str = "none"
+    current_url: str = ""
+
+
+Runner = Callable[[str, type], Awaitable[dict]]
+
+_KINDS: dict[str, PaymentMethodKind] = {
+    "apple-pay": "apple-pay",
+    "shop-pay": "shop-pay",
+    "google-pay": "google-pay",
+    "paypal": "paypal",
+    "link": "link",
+    "saved-card": "saved-card",
+    "raw-pan-form": "raw-pan-form",
+    "other": "other",
+}
+
+
+class BrowserUseDriver(BaseBrowserDriver):
+    def __init__(
+        self,
+        allowlist: list[str],
+        *,
+        headless: bool = False,
+        model: str = "gpt-5.4",
+        user_data_dir: Optional[str] = None,
+        max_steps: int = 20,
+        runner: Optional[Runner] = None,
+    ) -> None:
+        super().__init__(allowlist)
+        self._headless = headless
+        self._model = model
+        self._user_data_dir = user_data_dir
+        self._max_steps = max_steps
+        self._runner = runner  # test seam: bypass browser-use
+        self._browser = None
+
+    async def init(self) -> None:
+        if self._runner is not None:
+            return
+        from browser_use import Browser  # lazy: optional dependency
+
+        # Fondaco globs use "**."; browser-use allowed_domains uses "*." (multi-level).
+        allowed = [d.replace("**.", "*.") for d in self.allowlist] or None
+        self._browser = Browser("chromium", headless=self._headless, allowed_domains=allowed, keep_alive=True)
+        await self._browser.start()
+
+    async def _run(self, task: str, schema: type) -> dict:
+        if self._runner is not None:
+            data = await self._runner(task, schema)
+        else:
+            from browser_use import Agent
+            from browser_use.llm import ChatOpenAI
+
+            agent = Agent(task=task, llm=ChatOpenAI(model=self._model), browser=self._browser, output_model_schema=schema)
+            history = await agent.run(max_steps=self._max_steps)
+            out = history.structured_output
+            data = out.model_dump() if out is not None else {"current_url": "", "note": history.final_result() or ""}
+        u = data.get("current_url")
+        if isinstance(u, str) and u:
+            self._url = u
+        return data
+
+    async def _do_goto(self, url: str) -> None:
+        await self._run(f"Navigate directly to {url}. Dismiss any cookie/region popup. Report the final URL in current_url.", _Ack)
+
+    async def _do_fill_field(self, field_desc: FieldDescriptor, value: str) -> None:
+        # Already guarded in base: never a card/CVV field.
+        await self._run(f'Fill the "{field_desc.label or field_desc.name}" field with "{value}". Do not submit. Report current_url.', _Ack)
+
+    async def search(self, query: str) -> None:
+        await self._run(f'Search the site for "{query}" and open the results. Report current_url.', _Ack)
+
+    async def observe_products(self) -> list[ProductCandidate]:
+        data = await self._run(
+            "List the product results visible: title, price (number), currency (ISO 4217), variant, url. Populate current_url.",
+            _Products,
+        )
+        out = []
+        for i, p in enumerate(data.get("products", [])):
+            out.append(
+                ProductCandidate(
+                    ref=_s(p.get("url")) or f"result-{i}",
+                    title=_s(p.get("title")),
+                    price=_minor(p.get("price")),
+                    currency=_s(p.get("currency")) or "USD",
+                    variant=_s(p.get("variant")) or None,
+                    url=_s(p.get("url")) or None,
+                )
+            )
+        return out
+
+    async def add_to_cart(self, ref: str) -> None:
+        if ref.startswith("http"):
+            await self.goto(ref)  # guarded
+        await self._run("Add this product to the cart or bag. If a size/variant is required, pick an available one. Report current_url.", _Ack)
+
+    async def goto_checkout(self) -> None:
+        await self._run(
+            "Open the cart/bag and proceed to the merchant's OWN checkout page. If the checkout button redirects to a "
+            "third-party wallet domain (e.g. shop.app), do not follow it — instead navigate to the merchant's first-party "
+            "hosted checkout (e.g. its checkout URL with skip_shop_pay=true). Stop on the checkout page; do not enter "
+            "payment details. Report current_url.",
+            _Ack,
+        )
+
+    async def required_fields(self) -> list[FieldDescriptor]:
+        data = await self._run(
+            "List the required shipping/contact input fields as fields[], each with name, label, and a pref_key from: "
+            "shipping.name, shipping.line1, shipping.line2, shipping.city, shipping.state, shipping.postal_code, "
+            "shipping.country, contact.email, contact.phone. Populate current_url. Do not fill anything.",
+            _RequiredFields,
+        )
+        return [
+            FieldDescriptor(name=_s(f.get("name")) or _s(f.get("label")), label=_s(f.get("label")) or None, required=f.get("required", True), pref_key=_s(f.get("pref_key")) or None)
+            for f in data.get("fields", [])
+        ]
+
+    async def list_payment_methods(self) -> list[PaymentMethod]:
+        data = await self._run(
+            "List the payment methods/buttons as methods[], each with kind (apple-pay, shop-pay, google-pay, paypal, "
+            "link, saved-card, raw-pan-form, other) and a label. Populate current_url. Do not select anything.",
+            _PaymentMethods,
+        )
+        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(data.get("methods", []))]
+
+    async def select_payment_method(self, ref: str) -> None:
+        await self._run(f"Select the payment method: {ref}. Do not submit or pay. Report current_url.", _Ack)
+
+    async def extract_order_summary(self) -> OrderSummary:
+        data = await self._run(
+            "Read the order/cart summary: merchant_domain, currency (ISO 4217), total (grand total), line_items "
+            "(title, qty, amount). Populate current_url. Do not pay.",
+            _OrderSummary,
+        )
+        return OrderSummary(
+            merchant_domain=_s(data.get("merchant_domain")) or _host(self.current_url()),
+            currency=_s(data.get("currency")) or "USD",
+            total=_minor(data.get("total")),
+            line_items=[OrderLineItem(title=_s(li.get("title")), qty=int(li.get("qty") or 1), amount=_minor(li.get("amount"))) for li in data.get("line_items", [])],
+        )
+
+    async def submit_payment(self) -> None:
+        await self._run("Place the order / confirm payment using the selected native payment method. Report current_url.", _Ack)
+
+    async def settlement_signal(self) -> SettlementSignal:
+        d = await self._run(
+            "Inspect the page for an order confirmation/settlement: placed, settled, reference, cvv_prompt, declined, "
+            "challenge (3ds|captcha|login|none). Populate current_url. Do not act.",
+            _Settlement,
+        )
+        if d.get("cvv_prompt"):
+            return CvvRequired()
+        if d.get("challenge") and d["challenge"] != "none":
+            return Challenge(kind=d["challenge"])
+        if d.get("declined"):
+            return Failed(reason="payment declined on page")
+        if d.get("settled") and d.get("reference"):
+            return Settled(reference=_s(d["reference"]))
+        if d.get("placed"):
+            return PlacedUnconfirmed()
+        return Failed(reason="no order confirmation detected")
+
+    async def close(self) -> None:
+        if self._browser is not None:
+            await self._browser.kill()
+            self._browser = None
+
+
+def _s(v) -> str:
+    return v if isinstance(v, str) else (str(v) if isinstance(v, (int, float)) else "")
+
+
+def _minor(v) -> int:
+    try:
+        return round(float(v) * 100)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _host(url: str) -> str:
+    from urllib.parse import urlsplit
+
+    try:
+        return urlsplit(url if url.startswith("http") else f"https://{url}").hostname or url
+    except ValueError:
+        return url
