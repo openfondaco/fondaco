@@ -23,6 +23,8 @@ export class CheckoutSession {
   state: SessionState = "running";
   resumeToken?: string;
   expiresAt?: number;
+  /** the caller's idempotencyKey, so resume/expiry can update the right record. */
+  idempotencyKey?: string;
 
   private readonly clock: Clock;
   private readonly genToken: () => string;

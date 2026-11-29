@@ -23,8 +23,12 @@ export interface ApprovalCard {
   total: number;
   currency: string;
   lineItems: OrderSummary["lineItems"];
-  /** why the human is being asked: policy threshold, or a browser challenge. */
-  reason: "policy_approval_required" | "3ds" | "captcha" | "login";
+  /**
+   * why the human is being asked. "payment_authentication" is the baseline —
+   * the invariant that a human authenticates EVERY payment (tap / 3DS / OTP);
+   * the others are specific triggers that surfaced this card.
+   */
+  reason: "payment_authentication" | "policy_approval_required" | "3ds" | "captcha" | "login";
   /** epoch ms after which the resumeToken is dead and the agent must restart. */
   expiresAt: number;
 }

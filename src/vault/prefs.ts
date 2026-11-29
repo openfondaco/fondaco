@@ -41,11 +41,11 @@ export interface VaultPrefs {
 export function resolvePref(prefs: VaultPrefs, prefKey: string): string | undefined {
   const [group, field] = prefKey.split(".");
   if (group === "shipping" && field) {
-    const value = (prefs.shipping as Record<string, unknown>)[field];
+    const value = (prefs.shipping as unknown as Record<string, unknown>)[field];
     return typeof value === "string" ? value : undefined;
   }
   if (group === "contact" && field) {
-    const value = (prefs.contact as Record<string, unknown>)[field];
+    const value = (prefs.contact as unknown as Record<string, unknown>)[field];
     return typeof value === "string" ? value : undefined;
   }
   return undefined;
