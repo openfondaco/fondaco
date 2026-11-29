@@ -168,7 +168,18 @@ class CheckoutEngine:
         if constraints.gate_on_final_total:
             await driver.advance_to_final_total()
 
-        # Step 5: select payment — prefer the profile's card, then any native;
+        # Step 5: read the total and gate FIRST. If we never reached a real
+        # checkout the total is 0 — report that rather than misdiagnosing the
+        # payment stack (SPE-229: payment detection on a stalled product page
+        # otherwise returns a misleading "unsupported_stack"). This also keeps the
+        # amount gate strictly ahead of any payment action.
+        summary = await driver.extract_order_summary()
+        # SPE-221: never gate on an unverified amount. If the total couldn't be
+        # read, pause to the human rather than guess at the spend limit.
+        if summary.total <= 0:
+            return manual(key, "total_unreadable", "could not read the order total reliably (checkout may not have been reached); a human must verify before payment")
+
+        # Step 6: select payment — prefer the profile's card, then any native;
         # NEVER a raw-PAN form.
         methods = await driver.list_payment_methods()
         native = _select_payment(methods, constraints.prefs.card)
@@ -182,13 +193,6 @@ class CheckoutEngine:
                 else "no native saved-card / Apple Pay / Link payment method found",
             )
         await driver.select_payment_method(native.ref)
-
-        # Step 6: extract total + line items -> PurchaseIntent.
-        summary = await driver.extract_order_summary()
-        # SPE-221: never gate on an unverified amount. If the total couldn't be
-        # read, pause to the human rather than guess at the spend limit.
-        if summary.total <= 0:
-            return manual(key, "total_unreadable", "could not read the order total reliably; a human must verify before payment")
         offer_id = target.query if isinstance(target, ProductQuery) else summary.merchant_domain
         intent = PurchaseIntent(
             merchant=Merchant(domain=summary.merchant_domain),

@@ -1,0 +1,15 @@
+# Fondaco coverage baseline — diverse merchants, URLs verified live (SPE-229)
+# Shopify DTC
+https://www.gymshark.com/products/gymshark-sports-bottle-with-straw-bottles-black-ss26
+https://www.allbirds.com/products/mens-tree-runners-mist
+https://www.deathwishcoffee.com/products/friend-or-foe-mug
+https://magicspoon.com/products/blueberry-vanilla-oatmeal-5p
+https://www.liquiddeath.com/products/death-western-shirt
+https://graza.co/products/hot-n-sweet-olive-oil-potato-chips
+https://flybyjing.com/products/sauce-sampler
+https://www.tentree.com/products/mens-mystery-bag
+https://rothys.com/products/womens-cozy-clog-revelvet-cream-herringbone
+https://nativecos.com/products/scalp-scrubber
+# Non-Shopify / custom stacks
+https://www.patagonia.com/product/mens-better-sweater-fleece-jacket/25528.html
+https://www.mejuri.com/shop/products/bold-hoops

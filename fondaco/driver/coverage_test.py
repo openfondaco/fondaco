@@ -2,8 +2,20 @@ from fondaco.driver.coverage import (
     DomProbe, classify, classify_failure_mode, summarize,
     OUTCOME_REACHED, OUTCOME_STALLED, OUTCOME_DENIED, OUTCOME_ERROR,
     FM_HIDDEN_ADD_TO_CART, FM_NO_ADD_TO_CART, FM_SIZE_PICKER,
-    FM_NAV_BLOCKED, FM_TOTAL_UNREADABLE, FM_UNSUPPORTED_STACK,
+    FM_NAV_BLOCKED, FM_TOTAL_UNREADABLE, FM_UNSUPPORTED_STACK, FM_STALLED_ON_PRODUCT,
 )
+
+
+def test_product_page_stall_overrides_engine_reason():
+    # ended on a /products/ URL -> add-to-cart never completed, even though the
+    # engine said "unsupported_stack" (it mistook the PDP price for a total).
+    probe = DomProbe(url="https://shop.test/products/x", payment_signal=False)
+    assert classify_failure_mode("unsupported_stack", probe) == FM_STALLED_ON_PRODUCT
+
+
+def test_real_checkout_url_keeps_unsupported_stack():
+    probe = DomProbe(url="https://shop.test/checkouts/cn/abc", payment_signal=True)
+    assert classify_failure_mode("unsupported_stack", probe) == FM_UNSUPPORTED_STACK
 
 
 def test_needs_approval_is_reached():

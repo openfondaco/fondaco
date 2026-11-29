@@ -25,6 +25,7 @@ OUTCOME_ERROR = "error"               # crashed / transient failure
 FM_HIDDEN_ADD_TO_CART = "hidden-add-to-cart"       # button in DOM but offsetParent null
 FM_NO_ADD_TO_CART = "no-add-to-cart-action"        # no add-to-cart anywhere we can see
 FM_SIZE_PICKER = "size-picker"                     # a variant/size must be chosen first
+FM_STALLED_ON_PRODUCT = "stalled-on-product"       # never left the product page at all
 FM_NAV_BLOCKED = "nav-blocked"                      # allowlist guard tripped
 FM_TOTAL_UNREADABLE = "total-unreadable"           # reached a page but total didn't parse
 FM_UNSUPPORTED_STACK = "unsupported-stack"         # no native payment method found
@@ -71,6 +72,15 @@ class CoverageRecord:
         }
 
 
+def _is_product_url(url: str) -> bool:
+    """A product-detail page, not a cart/checkout page. If the run ended here the
+    add-to-cart never completed, regardless of what reason the engine emitted."""
+    u = (url or "").lower()
+    if "/checkout" in u or "/checkouts" in u or "/cart" in u:
+        return False
+    return "/product" in u  # covers /product/ and /products/
+
+
 def classify_failure_mode(reason: str, probe: DomProbe) -> str:
     """Given the manual/denied reason and a DOM probe of the stalled page, name the
     most specific failure class. Order matters: most actionable first."""
@@ -84,6 +94,11 @@ def classify_failure_mode(reason: str, probe: DomProbe) -> str:
     # a size/variant must be chosen before add-to-cart activates.
     if probe.has_unselected_variant and probe.add_to_cart_visible == 0:
         return FM_SIZE_PICKER
+    # still on the product page: add-to-cart never completed. This OVERRIDES the
+    # engine's reason — e.g. "unsupported_stack" here really means the product
+    # price was mistaken for a checkout total and no wallet exists on the PDP.
+    if _is_product_url(probe.url):
+        return FM_STALLED_ON_PRODUCT
     # we did reach a checkout-ish page (payment signal present) but something
     # downstream failed.
     if probe.payment_signal:
