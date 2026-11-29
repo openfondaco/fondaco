@@ -39,6 +39,20 @@ from .base import (
 )
 from .nav_guard import assert_navigation_allowed
 
+# SPE-228: generic add-to-cart click for when the button is hidden from jev's
+# visible action space. Finds a button by text, scrolls it into view, clicks it.
+# Never touches a card field (no-PAN intact).
+_ADD_TO_CART_JS = r"""
+(() => {
+  const els = [...document.querySelectorAll('button,[role=button],input[type=submit],a')];
+  const b = els.find(e => /add to (cart|bag|basket)|add to tote/i.test((e.textContent || e.value || e.getAttribute('aria-label') || '')));
+  if (!b) return false;
+  try { b.scrollIntoView({ block: 'center' }); } catch (e) {}
+  try { b.click(); } catch (e) { return false; }
+  return true;
+})()
+"""
+
 _KINDS: dict[str, PaymentMethodKind] = {
     "apple-pay": "apple-pay", "shop-pay": "shop-pay", "google-pay": "google-pay",
     "paypal": "paypal", "link": "link", "saved-card": "saved-card",
@@ -326,6 +340,14 @@ class _LiveJevOps:
                     escalations += 1
                     if escalations > 3:
                         return url
+                    # SPE-228: the model is stuck. The add-to-cart button is often
+                    # in the DOM but hidden from the visible action space, so click
+                    # it directly (generic, by text) before re-prompting.
+                    try:
+                        self._b.evaluate(_ADD_TO_CART_JS)
+                        time.sleep(1.0)
+                    except Exception:
+                        pass
                     cur_goal = goal + ("\n\nIMPORTANT: You have NOT reached the checkout page yet. Do NOT choose DONE. "
                                        "Dismiss any popup, ADD THE PRODUCT TO THE CART/BAG, open the cart, and click checkout.")
                     try:
