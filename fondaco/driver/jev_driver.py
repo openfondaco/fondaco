@@ -59,6 +59,7 @@ class JevOps(Protocol):
     """Low-level jev mechanics, injectable so JevDriver is unit-testable without jev."""
     def start(self, url: str) -> None: ...
     def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str: ...
+    def read_total(self) -> Optional[dict]: ...  # deterministic DOM total (SPE-221)
     def extract(self) -> dict: ...
     def fill(self, label: str, value: str) -> None: ...
     def act_goal(self, goal: str, allowlist: list[str]) -> None: ...
@@ -143,12 +144,25 @@ class JevDriver(BaseBrowserDriver):
 
     async def extract_order_summary(self) -> OrderSummary:
         data = self._state if self._state is not None else self._o().extract()
+        # SPE-221: deterministic DOM total for the amount gate. The LLM total is
+        # only a fallback; total<=0 makes the orchestrator pause to the human.
+        from .total_extract import detect_currency, parse_money_to_minor
+        dom = None
+        try:
+            dom = self._o().read_total()
+        except Exception:
+            dom = None
+        total = 0
+        currency = ""
+        if dom and dom.get("amount"):
+            total = parse_money_to_minor(_s(dom.get("amount"))) or 0
+            currency = detect_currency(_s(dom.get("currency")) + " " + _s(dom.get("amount")) + " " + _s(dom.get("label"))) or ""
+        if total <= 0:  # DOM read failed — fall back to the (pinned-unit) LLM total
+            total = _minor(data.get("total"))
         return OrderSummary(
-            # Authoritative: the REAL host the browser is on is the safety signal
-            # (model-asserted domain is advisory). Fixes brand-name extractions.
-            merchant_domain=_host(self.current_url()),
-            currency=_s(data.get("currency")) or "USD",
-            total=_minor(data.get("total")),
+            merchant_domain=_host(self.current_url()),  # real host = safety signal (advisory model domain ignored)
+            currency=currency or _s(data.get("currency")) or "USD",
+            total=total,
             line_items=[OrderLineItem(title=_s(li.get("title")), qty=int(li.get("qty") or 1), amount=_minor(li.get("amount"))) for li in data.get("line_items", [])],
         )
 
@@ -260,6 +274,13 @@ class _LiveJevOps:
                 return
             except StalePage:
                 time.sleep(0.3)
+
+    def read_total(self) -> Optional[dict]:
+        from .total_extract import TOTAL_JS
+        try:
+            return self._b.evaluate(TOTAL_JS)
+        except Exception:
+            return None
 
     def extract(self) -> dict:
         page = self._b.observe(screenshot=False)

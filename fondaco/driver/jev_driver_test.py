@@ -7,14 +7,16 @@ from fondaco.driver.no_pan_guard import PanFieldError
 
 
 class FakeOps:
-    def __init__(self, state=None, settlement=None):
+    def __init__(self, state=None, settlement=None, total=None):
         self._state = state or {}
         self._settlement = settlement or {"placed": False}
+        self._total = total  # None => read_total fails, driver falls back to LLM total
         self._url = "https://mock.shop.test/checkout"
         self.calls = []
 
     def start(self, url): self._url = url; self.calls.append(("start", url))
     def drive(self, goal, stop, allowlist, max_steps): self.calls.append(("drive", goal)); self._url = "https://mock.shop.test/checkout"; return self._url
+    def read_total(self): self.calls.append(("read_total",)); return self._total
     def extract(self): self.calls.append(("extract",)); return self._state
     def fill(self, label, value): self.calls.append(("fill", label, value))
     def act_goal(self, goal, allowlist): self.calls.append(("act_goal", goal))
@@ -31,8 +33,8 @@ STATE = {
 }
 
 
-def driver(state=STATE, settlement=None):
-    ops = FakeOps(state, settlement)
+def driver(state=STATE, settlement=None, total=None):
+    ops = FakeOps(state, settlement, total)
     d = JevDriver(["mock.shop.test"], ops=ops)
     d.init()
     return d, ops
@@ -76,3 +78,18 @@ async def test_settlement_mapping():
     d, _ = driver(settlement={"settled": True, "reference": "pi_1"})
     sig = await d.settlement_signal()
     assert isinstance(sig, Settled) and sig.reference == "pi_1"
+
+
+async def test_deterministic_dom_total_preferred(monkeypatch):
+    # read_total (DOM) drives the amount, not the LLM total in STATE (29.99).
+    d, _ = driver(total={"amount": "$17.42", "currency": "$", "label": "Total $17.42"})
+    await d.goto_checkout()
+    s = await d.extract_order_summary()
+    assert s.total == 1742 and s.currency == "USD"
+
+
+async def test_falls_back_to_llm_total_when_dom_fails():
+    d, _ = driver(total=None)  # DOM read returns nothing
+    await d.goto_checkout()
+    s = await d.extract_order_summary()
+    assert s.total == 2999  # from STATE's 29.99

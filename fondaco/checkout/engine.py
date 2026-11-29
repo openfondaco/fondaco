@@ -179,6 +179,10 @@ class CheckoutEngine:
 
         # Step 6: extract total + line items -> PurchaseIntent.
         summary = await driver.extract_order_summary()
+        # SPE-221: never gate on an unverified amount. If the total couldn't be
+        # read, pause to the human rather than guess at the spend limit.
+        if summary.total <= 0:
+            return manual(key, "total_unreadable", "could not read the order total reliably; a human must verify before payment")
         offer_id = target.query if isinstance(target, ProductQuery) else summary.merchant_domain
         intent = PurchaseIntent(
             merchant=Merchant(domain=summary.merchant_domain),
