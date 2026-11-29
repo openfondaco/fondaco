@@ -4,7 +4,8 @@ Drives a guest-checkout merchant to the approval card, then STOPS (no payment, n
 PAN). Needs a CDP Chrome on :9222 + .env (TYPESAFE_API_KEY, TEXT_MODEL_*).
 Run: PYTHONPATH=. pyspike/.venv/bin/python examples/live_demo_jev.py
 """
-import asyncio, time
+import asyncio, os, time
+from urllib.parse import urlsplit
 
 from fondaco.checkout.contract import CheckoutConstraints, CheckoutInput, ProductUrl
 from fondaco.checkout.engine import CheckoutEngine
@@ -12,9 +13,12 @@ from fondaco.driver.jev_driver import JevDriver
 from fondaco.policy.parse import parse_policy
 from fondaco.vault.prefs import ContactPrefs, ShippingPrefs, VaultPrefs
 
-TARGET = "https://www.gymshark.com/products/gymshark-sports-bottle-with-straw-bottles-black-ss26"
+# Point at any merchant with FONDACO_TARGET=<product url>; allowlist is derived.
+TARGET = os.environ.get("FONDACO_TARGET", "https://www.gymshark.com/products/gymshark-sports-bottle-with-straw-bottles-black-ss26")
+_host = urlsplit(TARGET).hostname or ""
+_base = ".".join(_host.split(".")[-2:])  # registrable domain (good enough for .com)
 POLICY = parse_policy({"version": "0.1", "default": "deny", "rules": [
-    {"name": "gymshark", "can": "buy", "where": {"merchant_domain": ["gymshark.com", "**.gymshark.com"], "currency": "USD", "amount": {"lte": 10000}}}]})
+    {"name": "merchant", "can": "buy", "where": {"merchant_domain": [_base, f"**.{_base}"], "currency": "USD", "amount": {"lte": int(os.environ.get("FONDACO_CAP", "50000"))}}}]})
 PREFS = VaultPrefs(
     shipping=ShippingPrefs(name="Ada Lovelace", line1="1 Analytical Way", line2="Apt 2", city="New York", state="NY", postal_code="10001", country="United States"),
     contact=ContactPrefs(email="demo@example.com", phone="2025550100"))
