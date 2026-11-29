@@ -51,16 +51,17 @@ def _load_constraints(policy_path: str | None, gate_on_final_total: bool = True,
     return CheckoutConstraints(policy=[policy], prefs=prefs, gate_on_final_total=gate_on_final_total)
 
 
-def _build_engine(engine: str = "jev"):
+def _build_engine(engine: str = "jev", fallback: str | None = "browseruse", cdp_url: str = "http://localhost:9222"):
     import sys
 
     from .checkout.engine import CheckoutEngine
-    from .driver.factory import FALLBACK_ENGINE, make_driver_factory
+    from .driver.factory import make_driver_factory
 
     factory = make_driver_factory(
         primary=engine,
-        fallback=FALLBACK_ENGINE if engine != FALLBACK_ENGINE else None,
+        fallback=fallback if fallback and fallback != engine else None,
         headless=False,
+        cdp_url=cdp_url,
         log=lambda m: print(m, file=sys.stderr),
     )
     return CheckoutEngine(factory)
@@ -70,19 +71,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="fondaco", description="Agent checkout in a real browser, under policy, human-authenticated.")
     sub = parser.add_subparsers(dest="command")
 
+    # CLI flags default to None so they can override the config file only when set.
     p_serve = sub.add_parser("serve", help="start the MCP server on stdio")
+    p_serve.add_argument("--config", help="config file (default: ./fondaco.toml, ./fondaco.config.json, ~/.fondaco/config.*)")
     p_serve.add_argument("--policy")
-    p_serve.add_argument("--engine", choices=["jev", "browseruse"], default="jev", help="browser engine (default: jev, falls back to browseruse)")
-    p_serve.add_argument("--no-final-total", dest="final_total", action="store_false", default=True, help="gate on the current checkout total instead of advancing for the final (post-shipping) total")
+    p_serve.add_argument("--engine", choices=["jev", "browseruse"], default=None, help="browser engine (default from config: jev, falls back to browseruse)")
+    p_serve.add_argument("--no-final-total", dest="final_total", action="store_false", default=None, help="gate on the current checkout total instead of the final (post-shipping) total")
     p_serve.add_argument("--profile", help="use a stored profile id for shipping/contact/card")
     p_serve.add_argument("--card", help="which of the profile's cards to use (card id)")
 
     p_spike = sub.add_parser("spike", help="live checkout spike on a real merchant")
     p_spike.add_argument("url")
+    p_spike.add_argument("--config")
     p_spike.add_argument("--query")
     p_spike.add_argument("--policy")
-    p_spike.add_argument("--engine", choices=["jev", "browseruse"], default="jev")
-    p_spike.add_argument("--no-final-total", dest="final_total", action="store_false", default=True)
+    p_spike.add_argument("--engine", choices=["jev", "browseruse"], default=None)
+    p_spike.add_argument("--no-final-total", dest="final_total", action="store_false", default=None)
     p_spike.add_argument("--profile", help="use a stored profile id")
     p_spike.add_argument("--card", help="which profile card to use (card id)")
     p_spike.add_argument("--headful", action="store_true", default=True)
@@ -133,20 +137,28 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Sealed profile '{profile.id}' ({len(profile.cards)} card(s)) into {store.dir} (0600).")
         return 0
 
-    if args.command == "serve":
-        from .mcp.server import serve_stdio
+    if args.command in ("serve", "spike"):
+        from .config import load_config
 
-        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total, profile_id=args.profile, card_id=args.card)
-        engine = _build_engine(args.engine)
-        print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {args.engine})", file=sys.stderr)
-        asyncio.run(serve_stdio(engine, lambda: constraints))
-        return 0
+        cfg = load_config(args.config)
+        engine = args.engine or cfg.engine
+        policy = args.policy or cfg.policy
+        profile = args.profile or cfg.profile
+        card = args.card or cfg.card
+        final_total = cfg.gate_on_final_total if args.final_total is None else args.final_total
+        constraints = _load_constraints(policy, gate_on_final_total=final_total, profile_id=profile, card_id=card)
 
-    if args.command == "spike":
+        if args.command == "serve":
+            from .mcp.server import serve_stdio
+
+            engine_obj = _build_engine(engine, cfg.fallback, cfg.cdp_url)
+            print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {engine})", file=sys.stderr)
+            asyncio.run(serve_stdio(engine_obj, lambda: constraints))
+            return 0
+
         from .spike import run_spike
 
-        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total, profile_id=args.profile, card_id=args.card)
-        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=args.engine))
+        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=engine, cdp_url=cfg.cdp_url, fallback=cfg.fallback))
         print(json.dumps(_to_jsonable(report), indent=2))
         return 0 if report.result.status == "RECEIPT" else 1
 

@@ -116,6 +116,22 @@ fondaco policy lint ./fondaco.policy.json
 
 Use a profile (and optionally which card) on any run: `--profile personal --card visa-personal`.
 
+### Config file
+
+Put the common settings in `fondaco.toml` (or `fondaco.config.json`, or
+`~/.fondaco/config.toml`) so you don't repeat flags — CLI flags override it:
+
+```toml
+engine = "jev"                 # fallback = "browseruse" if jev's prereqs are missing
+cdp_url = "http://localhost:9222"
+gate_on_final_total = true     # check the cap against the FINAL (post-shipping) total
+profile = "personal"
+card = "visa-personal"
+policy = "./fondaco.policy.json"
+```
+
+Then just `fondaco spike <url>` (or `fondaco serve`). See `examples/fondaco.config.example.toml`.
+
 ## The live spike — you run this
 
 ```bash

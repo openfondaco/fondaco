@@ -1,0 +1,13 @@
+# Fondaco config. Copy to ./fondaco.toml (or ~/.fondaco/config.toml). CLI flags override these.
+
+engine = "jev"                 # default browser engine
+fallback = "browseruse"        # used if jev's prerequisites (CDP Chrome + TYPESAFE_API_KEY) are absent
+cdp_url = "http://localhost:9222"
+
+# Check the spend cap against the FINAL total (incl. shipping/tax) by advancing to
+# the payment step. Set false to gate on the current checkout total (faster).
+gate_on_final_total = true
+
+profile = "personal"           # default stored profile id (fondaco profile import ...)
+card = "visa-personal"         # which of the profile's cards to use
+policy = "./fondaco.policy.json"
