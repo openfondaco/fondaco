@@ -1,0 +1,19 @@
+{
+  "shipping": {
+    "name": "Ada Lovelace",
+    "line1": "1 Analytical Way",
+    "city": "London",
+    "postal_code": "EC1A 1AA",
+    "country": "GB"
+  },
+  "contact": {
+    "email": "ada@example.com",
+    "phone": "+44 20 7946 0000"
+  },
+  "card": {
+    "id": "visa-personal",
+    "brand": "visa",
+    "last4": "4242",
+    "label": "Personal Visa (saved in the browser / Apple Pay / Link)"
+  }
+}

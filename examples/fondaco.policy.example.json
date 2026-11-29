@@ -1,0 +1,20 @@
+{
+  "version": "0.1",
+  "default": "deny",
+  "rules": [
+    {
+      "name": "allow-my-shop",
+      "can": "buy",
+      "where": {
+        "merchant_domain": ["shop.example.com", "*.example.com"],
+        "currency": "USD",
+        "amount": { "lte": 15000 }
+      },
+      "requires_approval_above": { "amount": 5000, "currency": "USD" }
+    }
+  ],
+  "limits": {
+    "daily": { "USD": 30000 },
+    "monthly": { "USD": 200000 }
+  }
+}

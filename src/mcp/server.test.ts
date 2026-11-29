@@ -24,6 +24,16 @@ function makeEngine() {
 }
 const constraintsProvider = (): CheckoutConstraints => ({ policy: [policy], prefs });
 
+// The MCP SDK is an optional dependency; the round-trip test needs it installed.
+// Schema + handler tests below do NOT need it, preserving "tests run zero-install".
+let sdkAvailable = true;
+try {
+  await import("@modelcontextprotocol/sdk/server/index.js");
+} catch {
+  sdkAvailable = false;
+}
+const describeSdk = sdkAvailable ? describe : describe.skip;
+
 describe("MCP tool surface (SC1)", () => {
   test("exposes exactly one tool, named checkout", () => {
     expect(FONDACO_TOOLS.length).toBe(1);
@@ -44,7 +54,7 @@ describe("MCP tool surface (SC1)", () => {
   });
 });
 
-describe("MCP server round-trip over in-memory transport (SC1)", () => {
+describeSdk("MCP server round-trip over in-memory transport (SC1)", () => {
   test("lists one tool and drives a checkout to NEEDS_APPROVAL", async () => {
     const server = await createFondacoMcpServer({ engine: makeEngine(), constraintsProvider });
     const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
