@@ -1,0 +1,340 @@
+"""The LIVE fast engine — jev-ultrafast (TypeSafe), in-process. Screenshot-free,
+indexed-action; drives real retail SPAs to first-party checkout in seconds (SPE-216).
+
+Two generic fixes make jev reliable on re-rendering/overlay-heavy SPAs:
+  1. click-through: before a click, set pointer-events:none on whatever covers the
+     target's centre until elementFromPoint resolves to it (defeats jev's
+     "covered" StalePage — e.g. decorative button-overlay spans).
+  2. settle: a short pause after each click so SPA drawers/animations render
+     before the next model.choose.
+
+It subclasses BaseBrowserDriver, so the nav-allowlist + no-PAN guards are enforced
+in Python before any action; the choose-loop also re-checks the allowlist each step
+(choke point #1 for in-loop navigations). jev needs a running Chrome over CDP
+(BU_CDP_URL) + TYPESAFE_API_KEY + a text model (TEXT_MODEL_*). Never imported by the
+core/tests, which run with zero install.
+"""
+from __future__ import annotations
+
+import json
+import os
+import time
+import urllib.request
+from typing import Optional, Protocol
+
+from .base import (
+    BaseBrowserDriver,
+    Challenge,
+    CvvRequired,
+    Failed,
+    FieldDescriptor,
+    OrderLineItem,
+    OrderSummary,
+    PaymentMethod,
+    PaymentMethodKind,
+    PlacedUnconfirmed,
+    ProductCandidate,
+    Settled,
+    SettlementSignal,
+)
+from .nav_guard import assert_navigation_allowed
+
+_KINDS: dict[str, PaymentMethodKind] = {
+    "apple-pay": "apple-pay", "shop-pay": "shop-pay", "google-pay": "google-pay",
+    "paypal": "paypal", "link": "link", "saved-card": "saved-card",
+    "raw-pan-form": "raw-pan-form", "other": "other",
+}
+
+_EXTRACT_PROMPT = (
+    "From this checkout page text, return STRICT JSON with keys: merchant_domain (string), currency (ISO 4217), "
+    "total (number, grand total), line_items (array of {title, qty, amount}), required_fields (array of {name, label, "
+    "pref_key} where pref_key is one of shipping.name/shipping.line1/shipping.line2/shipping.city/shipping.state/"
+    "shipping.postal_code/shipping.country/contact.email/contact.phone), payment_methods (array of {kind in "
+    "apple-pay/shop-pay/google-pay/paypal/link/saved-card/raw-pan-form/other, label}). Only the JSON object."
+)
+
+
+class JevOps(Protocol):
+    """Low-level jev mechanics, injectable so JevDriver is unit-testable without jev."""
+    def start(self, url: str) -> None: ...
+    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str: ...
+    def extract(self) -> dict: ...
+    def fill(self, label: str, value: str) -> None: ...
+    def act_goal(self, goal: str, allowlist: list[str]) -> None: ...
+    def settlement(self) -> dict: ...
+    def current_url(self) -> str: ...
+    def close(self) -> None: ...
+
+
+class JevDriver(BaseBrowserDriver):
+    def __init__(self, allowlist: list[str], *, ops: Optional[JevOps] = None, cdp_url: str = "http://localhost:9222", model: Optional[str] = None, max_steps: int = 14) -> None:
+        super().__init__(allowlist)
+        self._ops = ops
+        self._cdp_url = cdp_url
+        self._model = model
+        self._max_steps = max_steps
+        self._state: Optional[dict] = None
+
+    def init(self) -> None:
+        if self._ops is None:
+            self._ops = _LiveJevOps(self._cdp_url, self._model)
+
+    def _o(self) -> JevOps:
+        if self._ops is None:
+            raise RuntimeError("JevDriver not initialized — call init() first")
+        return self._ops
+
+    async def _do_goto(self, url: str) -> None:
+        self._o().start(url)
+        self._url = self._o().current_url() or url
+
+    async def _do_fill_field(self, field_desc: FieldDescriptor, value: str) -> None:
+        self._o().fill(field_desc.label or field_desc.name, value)
+
+    def current_url(self) -> str:
+        try:
+            return self._o().current_url() or self._url
+        except Exception:
+            return self._url
+
+    async def search(self, query: str) -> None:
+        self._o().act_goal(f'Search the site for "{query}" and open the results.', self.allowlist)
+
+    async def observe_products(self) -> list[ProductCandidate]:
+        # product_url/cart_url path: the current page IS the product; synthetic candidate.
+        url = self.current_url()
+        return [ProductCandidate(ref=url, title="product", price=0, currency="USD", url=url)]
+
+    async def add_to_cart(self, ref: str) -> None:
+        # No-op: the single drive() in goto_checkout adds to cart + reaches checkout.
+        pass
+
+    async def goto_checkout(self) -> None:
+        final = self._o().drive(
+            "Add the product to the bag, then open the bag and go to the merchant's first-party checkout page. "
+            "When the checkout page (shipping/contact/payment) is shown, you are DONE. Do not fill fields or pay.",
+            ["checkout", "payment", "shipping"],
+            self.allowlist,
+            self._max_steps,
+        )
+        self._url = final
+        self._state = self._o().extract()  # one combined read, cached (SPE-210 style)
+
+    async def required_fields(self) -> list[FieldDescriptor]:
+        data = self._state if self._state is not None else self._o().extract()
+        return [
+            FieldDescriptor(name=_s(f.get("name")) or _s(f.get("label")), label=_s(f.get("label")) or None, required=True, pref_key=_s(f.get("pref_key")) or None)
+            for f in data.get("required_fields", [])
+        ]
+
+    async def fill_fields(self, pairs: list[tuple[FieldDescriptor, str]]) -> None:
+        for field_desc, _ in pairs:
+            self._guard_field(field_desc)  # no-PAN, per field, before any typing
+        for field_desc, value in pairs:
+            self._o().fill(field_desc.label or field_desc.name, value)
+
+    async def list_payment_methods(self) -> list[PaymentMethod]:
+        data = self._state if self._state is not None else self._o().extract()
+        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(data.get("payment_methods", []))]
+
+    async def select_payment_method(self, ref: str) -> None:
+        self._o().act_goal(f"Select the payment method: {ref}. Do not submit or pay.", self.allowlist)
+
+    async def extract_order_summary(self) -> OrderSummary:
+        data = self._state if self._state is not None else self._o().extract()
+        return OrderSummary(
+            merchant_domain=_s(data.get("merchant_domain")) or _host(self.current_url()),
+            currency=_s(data.get("currency")) or "USD",
+            total=_minor(data.get("total")),
+            line_items=[OrderLineItem(title=_s(li.get("title")), qty=int(li.get("qty") or 1), amount=_minor(li.get("amount"))) for li in data.get("line_items", [])],
+        )
+
+    async def submit_payment(self) -> None:
+        self._o().act_goal("Place the order / confirm payment using the selected native payment method.", self.allowlist)
+
+    async def settlement_signal(self) -> SettlementSignal:
+        d = self._o().settlement()
+        if d.get("cvv_prompt"):
+            return CvvRequired()
+        if d.get("challenge") and d["challenge"] != "none":
+            return Challenge(kind=d["challenge"])
+        if d.get("declined"):
+            return Failed(reason="payment declined on page")
+        if d.get("settled") and d.get("reference"):
+            return Settled(reference=_s(d["reference"]))
+        if d.get("placed"):
+            return PlacedUnconfirmed()
+        return Failed(reason="no order confirmation detected")
+
+    async def close(self) -> None:
+        if self._ops is not None:
+            self._o().close()
+
+
+# ---- live jev mechanics (imported only when actually driving) --------------
+
+class _LiveJevOps:
+    def __init__(self, cdp_url: str, model: Optional[str]) -> None:
+        _load_dotenv()
+        os.environ.setdefault("BU_CDP_URL", cdp_url)
+        self._model = model or os.environ.get("TEXT_MODEL", "google/gemini-2.5-flash-lite")
+        self._b = None
+
+    def _browser(self, url: Optional[str] = None):
+        import jev_ultrafast as j
+        if self._b is None:
+            self._b = j.Browser(url or "about:blank")
+        return self._b
+
+    def start(self, url: str) -> None:
+        import jev_ultrafast as j
+        self._b = j.Browser(url)
+        time.sleep(1.5)
+
+    def _click_through(self, action: dict) -> None:
+        r = action.get("rect"); node = action.get("node")
+        if not r or not isinstance(node, int):
+            return
+        cx = r["x"] + r["w"] / 2; cy = r["y"] + r["h"] / 2
+        try:
+            self._b.evaluate(
+                "(() => { const t=window.__jevFast&&window.__jevFast.nodes.get(%d); if(!t)return; "
+                "for(let i=0;i<8;i++){const el=document.elementFromPoint(%f,%f); "
+                "if(!el||el===t||t.contains(el)||el.contains(t))break; el.style.pointerEvents='none';} })()" % (node, cx, cy)
+            )
+        except Exception:
+            pass
+
+    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str:
+        from jev_ultrafast.browser import StalePage
+        from jev_ultrafast.model import choose
+        history: list[dict] = []
+        stale = 0
+        for _ in range(max_steps):
+            page = self._b.observe(screenshot=False)
+            url = page["url"]
+            if any(s in url for s in stop_substrings):
+                return url
+            assert_navigation_allowed(url, allowlist)  # choke point #1, in-loop
+            dec = choose(page, goal, history)
+            choice, op = dec["choice"], dec["operation"]
+            if choice in ("DONE", "BLOCKED"):
+                return url
+            action = next((a for a in page["actions"] if a["id"] == choice), None)
+            try:
+                if op == "SCROLL_DOWN":
+                    self._b.evaluate("window.scrollBy(0, 700)")
+                elif op == "WAIT":
+                    time.sleep(0.6)
+                elif action:
+                    if action.get("kind") in ("click", "fill"):
+                        self._click_through(action)
+                    self._b.act(action, page, text=("" if action.get("kind") == "fill" else None))
+                    time.sleep(0.7)  # settle
+                history.append({"action": action.get("label") if action else op, "kind": action.get("kind") if action else op, "text": None, "page_changed": True})
+                stale = 0
+            except StalePage:
+                stale += 1
+                if stale >= 5:
+                    return self._b.observe(screenshot=False)["url"]
+                time.sleep(0.3)
+        return self._b.observe(screenshot=False)["url"]
+
+    def act_goal(self, goal: str, allowlist: list[str]) -> None:
+        self.drive(goal, ["__never__"], allowlist, 4)
+
+    def fill(self, label: str, value: str) -> None:
+        from jev_ultrafast.browser import StalePage
+        for _ in range(3):
+            page = self._b.observe(screenshot=False)
+            action = next((a for a in page["actions"] if a.get("kind") == "fill" and label.lower() in (a.get("label", "").lower())), None)
+            if action is None:
+                return
+            try:
+                self._click_through(action)
+                self._b.act(action, page, text=value)
+                time.sleep(0.3)
+                return
+            except StalePage:
+                time.sleep(0.3)
+
+    def extract(self) -> dict:
+        page = self._b.observe(screenshot=False)
+        text = (page.get("text") or "")[:6000]
+        content = self._text_model(_EXTRACT_PROMPT, f"URL: {page.get('url')}\n\n{text}")
+        try:
+            data = json.loads(content)
+        except Exception:
+            data = {}
+        data.setdefault("merchant_domain", _host(page.get("url", "")))
+        return data
+
+    def settlement(self) -> dict:
+        page = self._b.observe(screenshot=False)
+        text = (page.get("text") or "")[:4000]
+        prompt = ("Does this page confirm the order was placed/settled? Return STRICT JSON: {placed:bool, settled:bool, "
+                  "reference:string, cvv_prompt:bool, declined:bool, challenge:'3ds'|'captcha'|'login'|'none'}.")
+        try:
+            return json.loads(self._text_model(prompt, text))
+        except Exception:
+            return {"placed": False}
+
+    def _text_model(self, system: str, user: str) -> str:
+        key = os.environ.get("TEXT_MODEL_API_KEY", "")
+        base = os.environ.get("TEXT_MODEL_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/")
+        body = json.dumps({
+            "model": self._model, "max_tokens": 1024, "response_format": {"type": "json_object"},
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        }).encode()
+        req = urllib.request.Request(base + "/chat/completions", data=body, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            out = json.loads(resp.read())
+        return out["choices"][0]["message"]["content"]
+
+    def current_url(self) -> str:
+        try:
+            return self._b.observe(screenshot=False)["url"] if self._b else ""
+        except Exception:
+            return ""
+
+    def close(self) -> None:
+        try:
+            if self._b:
+                self._b.close()
+        except Exception:
+            pass
+
+
+def _load_dotenv() -> None:
+    try:
+        from dotenv import load_dotenv  # optional
+        load_dotenv()
+        return
+    except Exception:
+        pass
+    env = os.path.join(os.getcwd(), ".env")
+    if os.path.exists(env):
+        for line in open(env):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                os.environ.setdefault(k, v.strip())
+
+
+def _s(v) -> str:
+    return v if isinstance(v, str) else (str(v) if isinstance(v, (int, float)) else "")
+
+
+def _minor(v) -> int:
+    try:
+        return round(float(v) * 100)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _host(url: str) -> str:
+    from urllib.parse import urlsplit
+    try:
+        return urlsplit(url if url.startswith("http") else f"https://{url}").hostname or url
+    except ValueError:
+        return url
