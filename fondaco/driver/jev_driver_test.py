@@ -17,7 +17,7 @@ class FakeOps:
         self.calls = []
 
     def start(self, url): self._url = url; self.calls.append(("start", url))
-    def drive(self, goal, stop, allowlist, max_steps): self.calls.append(("drive", goal)); self._url = self._drive_url; return self._drive_url
+    def drive(self, goal, stop, allowlist, max_steps, must_reach=False): self.calls.append(("drive", goal)); self._url = self._drive_url; return self._drive_url
     def read_total(self): self.calls.append(("read_total",)); return self._total
     def read_total_llm(self): self.calls.append(("read_total_llm",)); return self._state.get("total")
     def advance_total(self, allowlist): self.calls.append(("advance_total",))

@@ -58,7 +58,7 @@ _EXTRACT_PROMPT = (
 class JevOps(Protocol):
     """Low-level jev mechanics, injectable so JevDriver is unit-testable without jev."""
     def start(self, url: str) -> None: ...
-    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str: ...
+    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int, must_reach: bool = False) -> str: ...
     def read_total(self) -> Optional[dict]: ...      # deterministic DOM total, fresh (SPE-221/223)
     def read_total_llm(self) -> Optional[float]: ...  # fresh LLM total (major units) — cross-check
     def advance_total(self, allowlist: list[str]) -> None: ...  # drive to payment step for the final total (SPE-223)
@@ -123,6 +123,7 @@ class JevDriver(BaseBrowserDriver):
             ["checkout", "payment", "shipping"],
             self.allowlist,
             self._max_steps,
+            must_reach=True,  # SPE-228: don't quit before actually reaching checkout
         )
         self._url = final
         # Safety (SPE-221): only extract/gate if we actually reached a checkout
@@ -281,41 +282,60 @@ class _LiveJevOps:
         except Exception:
             pass
 
-    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str:
+    def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int, must_reach: bool = False) -> str:
         from jev_ultrafast.browser import StalePage
         from jev_ultrafast.model import choose
         from .flow_cache import flow_signature, goal_key, match_action
-        gk = goal_key(goal)
         history: list[dict] = []
         stale = 0
+        escalations = 0
+        cur_goal = goal
         for _ in range(max_steps):
             page = self._b.observe(screenshot=False)
             url = page["url"]
             if any(s in url for s in stop_substrings):
                 return url
             assert_navigation_allowed(url, allowlist)  # choke point #1, in-loop (replayed or not)
-            sig = flow_signature(url, page["actions"], gk)
+            sig = flow_signature(url, page["actions"], goal_key(cur_goal))
             cached = self._cache.get(self._domain, sig)
             op = None
             action = None
             from_cache = False
+            done_choice = None
             if cached:  # SPE-215: replay the learned step, no model.choose call
                 op = cached.get("operation")
                 if op in ("DONE", "BLOCKED"):
-                    return url
-                if op in ("SCROLL_DOWN", "WAIT"):
+                    done_choice = op
+                elif op in ("SCROLL_DOWN", "WAIT"):
                     from_cache = True
                 else:
                     action = match_action(page["actions"], cached)
                     from_cache = action is not None
-            if not from_cache:
-                dec = choose(page, goal, history)
+            if not from_cache and done_choice is None:
+                dec = choose(page, cur_goal, history)
                 choice, op = dec["choice"], dec["operation"]
                 if choice in ("DONE", "BLOCKED"):
-                    self._cache.put(self._domain, sig, {"operation": choice})
-                    return url
-                action = next((a for a in page["actions"] if a["id"] == choice), None)
-                self._cache.put(self._domain, sig, {"operation": op, "label": (action.get("label") if action else ""), "kind": (action.get("kind") if action else None)})
+                    done_choice = choice
+                else:
+                    action = next((a for a in page["actions"] if a["id"] == choice), None)
+                    self._cache.put(self._domain, sig, {"operation": op, "label": (action.get("label") if action else ""), "kind": (action.get("kind") if action else None)})
+            if done_choice is not None:
+                # SPE-228: don't accept a premature DONE/BLOCKED when we must reach a
+                # target (e.g. checkout). Escalate the goal and keep driving.
+                if must_reach and not any(s in url for s in stop_substrings):
+                    escalations += 1
+                    if escalations > 3:
+                        return url
+                    cur_goal = goal + ("\n\nIMPORTANT: You have NOT reached the checkout page yet. Do NOT choose DONE. "
+                                       "Dismiss any popup, ADD THE PRODUCT TO THE CART/BAG, open the cart, and click checkout.")
+                    try:
+                        self._b.evaluate("window.scrollBy(0, 500)")
+                    except Exception:
+                        pass
+                    history = []
+                    continue
+                self._cache.put(self._domain, sig, {"operation": done_choice})
+                return url
             if os.environ.get("FONDACO_DEBUG"):
                 import sys
                 print(f"[flow] {'REPLAY' if from_cache else 'choose'} op={op} label={(action or {}).get('label', '') if action else ''!r}", file=sys.stderr)
