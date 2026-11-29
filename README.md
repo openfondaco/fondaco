@@ -102,12 +102,19 @@ can never supply its own policy.
 
 ## Setup for real purchases
 
+A **profile** is one person's stored identity — shipping + billing address, email,
+and one or more *non-secret* card references (brand + last4 + label; never a PAN).
+It's sealed in the encrypted vault; you can keep several.
+
 ```bash
 cp examples/fondaco.policy.example.json ./fondaco.policy.json   # edit the allowlist
-cp examples/prefs.example.json ./my-prefs.json                 # then edit
-fondaco vault import ./my-prefs.json
+cp examples/profile.example.json ./me.json                     # then edit (addresses, email, cards)
+fondaco profile import ./me.json        # seals it into ~/.fondaco (0600)
+fondaco profile list
 fondaco policy lint ./fondaco.policy.json
 ```
+
+Use a profile (and optionally which card) on any run: `--profile personal --card visa-personal`.
 
 ## The live spike — you run this
 

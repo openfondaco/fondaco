@@ -1,0 +1,21 @@
+{
+  "id": "personal",
+  "name": "Ada Lovelace",
+  "email": "ada@example.com",
+  "shipping": {
+    "name": "Ada Lovelace",
+    "line1": "1 Analytical Way",
+    "line2": "Apt 2",
+    "city": "New York",
+    "state": "NY",
+    "postal_code": "10001",
+    "country": "United States",
+    "phone": "2025550100"
+  },
+  "billing": null,
+  "cards": [
+    { "id": "visa-personal", "brand": "visa", "last4": "4242", "label": "Personal Visa (saved in the browser / Apple Pay / Link)" },
+    { "id": "amex-personal", "brand": "amex", "last4": "0005", "label": "Personal Amex" }
+  ],
+  "default_card_id": "visa-personal"
+}

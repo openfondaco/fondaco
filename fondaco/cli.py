@@ -33,13 +33,21 @@ def _load_policy_file(path: str) -> ParsedPolicyDocument:
     return parse_policy(data, path)
 
 
-def _load_constraints(policy_path: str | None, gate_on_final_total: bool = True) -> CheckoutConstraints:
+def _load_constraints(policy_path: str | None, gate_on_final_total: bool = True, profile_id: str | None = None, card_id: str | None = None) -> CheckoutConstraints:
     if not policy_path:
         raise SystemExit("a policy is required: pass --policy FILE")
     policy = _load_policy_file(policy_path)
-    prefs = VaultStore().load_prefs()
-    if prefs is None:
-        raise SystemExit("no vault prefs found — run `fondaco vault import PREFS.json` first")
+    store = VaultStore()
+    if profile_id:
+        from .vault.profile import profile_to_prefs
+        profile = store.load_profile(profile_id)
+        if profile is None:
+            raise SystemExit(f"no profile '{profile_id}' — run `fondaco profile import PROFILE.json` first")
+        prefs = profile_to_prefs(profile, card_id)
+    else:
+        prefs = store.load_prefs()
+        if prefs is None:
+            raise SystemExit("no vault prefs — run `fondaco profile import PROFILE.json` (or `fondaco vault import PREFS.json`) first")
     return CheckoutConstraints(policy=[policy], prefs=prefs, gate_on_final_total=gate_on_final_total)
 
 
@@ -66,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     p_serve.add_argument("--policy")
     p_serve.add_argument("--engine", choices=["jev", "browseruse"], default="jev", help="browser engine (default: jev, falls back to browseruse)")
     p_serve.add_argument("--no-final-total", dest="final_total", action="store_false", default=True, help="gate on the current checkout total instead of advancing for the final (post-shipping) total")
+    p_serve.add_argument("--profile", help="use a stored profile id for shipping/contact/card")
+    p_serve.add_argument("--card", help="which of the profile's cards to use (card id)")
 
     p_spike = sub.add_parser("spike", help="live checkout spike on a real merchant")
     p_spike.add_argument("url")
@@ -73,6 +83,8 @@ def main(argv: list[str] | None = None) -> int:
     p_spike.add_argument("--policy")
     p_spike.add_argument("--engine", choices=["jev", "browseruse"], default="jev")
     p_spike.add_argument("--no-final-total", dest="final_total", action="store_false", default=True)
+    p_spike.add_argument("--profile", help="use a stored profile id")
+    p_spike.add_argument("--card", help="which profile card to use (card id)")
     p_spike.add_argument("--headful", action="store_true", default=True)
 
     p_policy = sub.add_parser("policy", help="policy tools")
@@ -82,6 +94,10 @@ def main(argv: list[str] | None = None) -> int:
     p_vault = sub.add_parser("vault", help="vault tools")
     p_vault.add_argument("action", choices=["import"])
     p_vault.add_argument("file")
+
+    p_profile = sub.add_parser("profile", help="profile tools (person: shipping/billing + email + cards)")
+    p_profile.add_argument("action", choices=["import", "list"])
+    p_profile.add_argument("file", nargs="?")
 
     args = parser.parse_args(argv)
 
@@ -101,10 +117,26 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Sealed prefs into {store.dir} (0600).")
         return 0
 
+    if args.command == "profile":
+        from .vault.profile import profile_from_dict
+
+        store = VaultStore()
+        if args.action == "list":
+            for pid in store.list_profiles():
+                print(pid)
+            return 0
+        if not args.file:
+            print("usage: fondaco profile import PROFILE.json", file=sys.stderr)
+            return 2
+        profile = profile_from_dict(json.loads(Path(args.file).read_text()))
+        store.save_profile(profile)
+        print(f"Sealed profile '{profile.id}' ({len(profile.cards)} card(s)) into {store.dir} (0600).")
+        return 0
+
     if args.command == "serve":
         from .mcp.server import serve_stdio
 
-        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total)
+        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total, profile_id=args.profile, card_id=args.card)
         engine = _build_engine(args.engine)
         print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {args.engine})", file=sys.stderr)
         asyncio.run(serve_stdio(engine, lambda: constraints))
@@ -113,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "spike":
         from .spike import run_spike
 
-        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total)
+        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total, profile_id=args.profile, card_id=args.card)
         report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=args.engine))
         print(json.dumps(_to_jsonable(report), indent=2))
         return 0 if report.result.status == "RECEIPT" else 1
