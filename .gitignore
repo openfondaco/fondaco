@@ -1,0 +1,17 @@
+# deps / build
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# env & secrets (never commit a card, token, or key)
+.env
+.env.*
+*.pem
+.fondaco/
+
+# os / editor
+.DS_Store
+*.log
+.idea/
+.vscode/
