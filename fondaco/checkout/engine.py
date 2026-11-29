@@ -168,9 +168,10 @@ class CheckoutEngine:
         if constraints.gate_on_final_total:
             await driver.advance_to_final_total()
 
-        # Step 5: select payment — prefer native; NEVER a raw-PAN form.
+        # Step 5: select payment — prefer the profile's card, then any native;
+        # NEVER a raw-PAN form.
         methods = await driver.list_payment_methods()
-        native = next((m for m in methods if m.kind in _NATIVE_KINDS), None)
+        native = _select_payment(methods, constraints.prefs.card)
         if native is None:
             only_raw = any(m.kind == "raw-pan-form" for m in methods)
             return manual(
@@ -250,6 +251,26 @@ class CheckoutEngine:
         if isinstance(err, PanFieldError):
             return manual(key, "pan_field_blocked", str(err))
         return failed(key, str(err), retryable=False)
+
+
+def _select_payment(methods: list[PaymentMethod], card_ref) -> Optional[PaymentMethod]:
+    """Prefer the native saved-card matching the profile's card (by last4, then
+    brand); else the first native method; else None (SPE-226)."""
+    natives = [m for m in methods if m.kind in _NATIVE_KINDS]
+    if not natives:
+        return None
+    if card_ref is not None:
+        last4 = getattr(card_ref, "last4", "") or ""
+        brand = (getattr(card_ref, "brand", "") or "").lower()
+        if last4:
+            for m in natives:
+                if m.kind == "saved-card" and last4 in m.label:
+                    return m
+        if brand:
+            for m in natives:
+                if m.kind == "saved-card" and brand in m.label.lower():
+                    return m
+    return natives[0]
 
 
 def _start_url(target: CheckoutTarget) -> str:

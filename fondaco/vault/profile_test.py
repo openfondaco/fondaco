@@ -57,3 +57,14 @@ def test_vault_stores_multiple_profiles(tmp_path):
     store.delete_profile("ada")
     assert store.list_profiles() == ["bob"]
     assert store.load_profile("ada") is None
+
+
+def test_billing_resolves_from_profile():
+    from fondaco.vault.prefs import resolve_pref
+    prefs = profile_to_prefs(make_profile())
+    assert prefs.billing is not None
+    assert resolve_pref(prefs, "billing.line1") == "1 Analytical Way"  # defaults to shipping
+    from fondaco.vault.profile import Address
+    other = Address(name="Ada", line1="9 Billing St", city="York", postal_code="YO1", country="GB")
+    prefs2 = profile_to_prefs(make_profile(billing=other))
+    assert resolve_pref(prefs2, "billing.line1") == "9 Billing St"

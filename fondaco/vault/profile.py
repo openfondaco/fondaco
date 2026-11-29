@@ -65,6 +65,7 @@ def profile_to_prefs(profile: Profile, card_id: Optional[str] = None) -> VaultPr
         shipping=_address_to_shipping(profile.shipping),
         contact=ContactPrefs(email=profile.email, phone=profile.shipping.phone),
         card=profile.select_card(card_id),
+        billing=_address_to_shipping(profile.billing_address()),
     )
 
 

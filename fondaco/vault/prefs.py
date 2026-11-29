@@ -41,6 +41,7 @@ class VaultPrefs:
     shipping: ShippingPrefs
     contact: ContactPrefs
     card: Optional[CardRef] = None
+    billing: Optional[ShippingPrefs] = None  # separate billing address (SPE-227)
 
 
 def resolve_pref(prefs: VaultPrefs, pref_key: str) -> Optional[str]:
@@ -51,7 +52,7 @@ def resolve_pref(prefs: VaultPrefs, pref_key: str) -> Optional[str]:
     if len(parts) != 2:
         return None
     group, fieldname = parts
-    source = {"shipping": prefs.shipping, "contact": prefs.contact}.get(group)
+    source = {"shipping": prefs.shipping, "contact": prefs.contact, "billing": prefs.billing}.get(group)
     if source is None:
         return None
     value = getattr(source, fieldname, None)
@@ -66,4 +67,5 @@ def prefs_from_dict(data: dict) -> VaultPrefs:
     shipping = ShippingPrefs(**data["shipping"])
     contact = ContactPrefs(**data["contact"])
     card = CardRef(**data["card"]) if data.get("card") else None
-    return VaultPrefs(shipping=shipping, contact=contact, card=card)
+    billing = ShippingPrefs(**data["billing"]) if data.get("billing") else None
+    return VaultPrefs(shipping=shipping, contact=contact, card=card, billing=billing)
