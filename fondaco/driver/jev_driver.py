@@ -160,13 +160,27 @@ class JevDriver(BaseBrowserDriver):
             dom = self._o().read_total()
         except Exception:
             dom = None
-        total = 0
+        dom_total = parse_money_to_minor(_s(dom.get("amount"))) if dom and dom.get("amount") else None
+        llm_total = _minor(data.get("total")) or None
         currency = ""
         if dom and dom.get("amount"):
-            total = parse_money_to_minor(_s(dom.get("amount"))) or 0
             currency = detect_currency(_s(dom.get("currency")) + " " + _s(dom.get("amount")) + " " + _s(dom.get("label"))) or ""
-        if total <= 0:  # DOM read failed — fall back to the (pinned-unit) LLM total
-            total = _minor(data.get("total"))
+        # Confident-or-pause (SPE-221): two independent reads (deterministic DOM +
+        # LLM). Use the amount only when they agree (within ~3%); otherwise return 0
+        # so the orchestrator pauses to the human rather than gate on a guess.
+        total = 0
+        if dom_total and llm_total:
+            if abs(dom_total - llm_total) <= max(50, int(0.03 * max(dom_total, llm_total))):
+                total = dom_total  # agree -> trust the deterministic read
+            else:
+                total = 0          # disagree -> NEEDS_MANUAL
+        elif dom_total:
+            total = dom_total
+        elif llm_total:
+            total = llm_total
+        if os.environ.get("FONDACO_DEBUG"):
+            import sys
+            print(f"[jev-total] dom={dom_total} llm={llm_total} -> total={total} currency={currency!r}", file=sys.stderr)
         return OrderSummary(
             merchant_domain=_host(self.current_url()),  # real host = safety signal (advisory model domain ignored)
             currency=currency or _s(data.get("currency")) or "USD",

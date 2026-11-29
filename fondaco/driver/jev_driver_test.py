@@ -81,19 +81,30 @@ async def test_settlement_mapping():
     assert isinstance(sig, Settled) and sig.reference == "pi_1"
 
 
-async def test_deterministic_dom_total_preferred(monkeypatch):
-    # read_total (DOM) drives the amount, not the LLM total in STATE (29.99).
-    d, _ = driver(total={"amount": "$17.42", "currency": "$", "label": "Total $17.42"})
+def _state(total):
+    return {**STATE, "total": total}
+
+
+async def test_dom_and_llm_agree_uses_total():
+    d, _ = driver(state=_state(17.42), total={"amount": "$17.42", "currency": "$", "label": "Total $17.42"})
     await d.goto_checkout()
     s = await d.extract_order_summary()
     assert s.total == 1742 and s.currency == "USD"
 
 
-async def test_falls_back_to_llm_total_when_dom_fails():
-    d, _ = driver(total=None)  # DOM read returns nothing
+async def test_dom_and_llm_disagree_pauses():
+    # Independent reads disagree -> total 0 -> orchestrator NEEDS_MANUAL (never gate on a guess).
+    d, _ = driver(state=_state(99.99), total={"amount": "$17.42", "label": "Total $17.42"})
     await d.goto_checkout()
     s = await d.extract_order_summary()
-    assert s.total == 2999  # from STATE's 29.99
+    assert s.total == 0
+
+
+async def test_llm_only_when_dom_fails():
+    d, _ = driver(state=_state(29.99), total=None)  # DOM read returns nothing
+    await d.goto_checkout()
+    s = await d.extract_order_summary()
+    assert s.total == 2999
 
 
 async def test_not_reaching_checkout_yields_zero_total():

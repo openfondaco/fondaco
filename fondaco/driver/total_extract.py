@@ -50,25 +50,31 @@ def parse_money_to_minor(s: str) -> Optional[int]:
 
 
 # Runs in the checkout page; returns {amount, currency, label} for the grand total,
-# or null. Scans text lines containing a money amount + a total-ish label, scoring
-# by label priority and preferring the last/highest match (totals sit at the end).
+# or null. Shopify et al. render the label ("Total") and the amount ("$87.45") in
+# SEPARATE lines/cells, so we pair each money amount with the best total-ish label
+# within the preceding 2 lines (and allow same-line). Subtotal is scored low so it
+# never beats the real total; among equal scores the LAST wins (totals sit at the end).
 TOTAL_JS = r"""
 (() => {
   const money = /([$£€¥])\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(USD|GBP|EUR|JPY|CAD|AUD)/i;
-  const prio = [[/grand total/i,5],[/order total/i,4],[/total due|amount due|amount to pay|you pay|to pay/i,4],[/\btotal\b/i,3],[/\bsubtotal\b/i,1]];
+  const prio = [[/grand total/i,5],[/order total/i,4],[/total due|amount due|amount to pay|you pay|to pay/i,4],[/\btotal\b/i,3]];
   const text = (document.body && document.body.innerText) || '';
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const lines = text.split('\n').map(l => l.trim());
   let best = null;
-  for (const line of lines) {
-    if (line.length > 120) continue;
-    const mm = line.match(money);
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].length > 120) continue;
+    const mm = lines[i].match(money);
     if (!mm) continue;
-    let score = 0;
-    for (const [re, s] of prio) if (re.test(line)) score = Math.max(score, s);
-    // 'subtotal' alone must not win over a real total
-    if (/\bsubtotal\b/i.test(line) && !/grand total|order total/i.test(line)) score = Math.min(score, 1);
+    // Skip promo / threshold / savings lines that mention money + "total"-ish words.
+    const promo = /free shipping|unlock|away|spend|you saved|save|remaining|to go|earn|reward|gift card|threshold|discount|off\b/i;
+    let score = 0, label = '';
+    for (let j = Math.max(0, i - 2); j <= i; j++) {
+      if (/\bsubtotal\b/i.test(lines[j])) { score = -100; break; }   // this amount is a subtotal; skip
+      if (promo.test(lines[j])) { score = -100; break; }
+      for (const [re, s] of prio) if (re.test(lines[j]) && s > score) { score = s; label = lines[j]; }
+    }
     if (score < 3) continue;
-    if (!best || score >= best.score) best = { score, label: line, amount: mm[0], currency: mm[1] || mm[4] || '' };
+    if (!best || score >= best.score) best = { score, label: (label + ' | ' + lines[i]).trim(), amount: mm[0], currency: mm[1] || mm[4] || '' };
   }
   return best;
 })()
