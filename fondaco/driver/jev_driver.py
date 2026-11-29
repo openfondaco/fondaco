@@ -61,6 +61,7 @@ class JevOps(Protocol):
     def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str: ...
     def read_total(self) -> Optional[dict]: ...      # deterministic DOM total, fresh (SPE-221/223)
     def read_total_llm(self) -> Optional[float]: ...  # fresh LLM total (major units) — cross-check
+    def advance_total(self, allowlist: list[str]) -> None: ...  # drive to payment step for the final total (SPE-223)
     def extract(self) -> dict: ...
     def fill(self, label: str, value: str) -> None: ...
     def act_goal(self, goal: str, allowlist: list[str]) -> None: ...
@@ -126,6 +127,17 @@ class JevDriver(BaseBrowserDriver):
         # a total off the wrong page — leave state empty so the orchestrator pauses.
         self._reached_checkout = any(s in final.lower() for s in ("checkout", "/payment", "shipping"))
         self._state = self._o().extract() if self._reached_checkout else {}
+
+    async def advance_to_final_total(self) -> None:
+        # Drive from the filled address to the payment step so the final total
+        # (incl. shipping/tax) is visible, then refresh the cached payment methods.
+        if getattr(self, "_reached_checkout", True) is False:
+            return
+        self._o().advance_total(self.allowlist)
+        try:
+            self._state = self._o().extract()
+        except Exception:
+            pass
 
     async def required_fields(self) -> list[FieldDescriptor]:
         data = self._state if self._state is not None else self._o().extract()
@@ -289,6 +301,18 @@ class _LiveJevOps:
 
     def act_goal(self, goal: str, allowlist: list[str]) -> None:
         self.drive(goal, ["__never__"], allowlist, 4)
+
+    def advance_total(self, allowlist: list[str]) -> None:
+        # Continue the checkout until the final total is shown (select a shipping
+        # method if asked), stopping before payment. No stop-url: run a few steps.
+        self.drive(
+            "Continue the checkout toward the payment step: if asked, click 'Continue to shipping' and select the "
+            "cheapest/default shipping method, and 'Continue to payment', so the FINAL order total including shipping "
+            "and tax is shown. STOP at the payment step. Do not enter card details or pay.",
+            ["__never__"],
+            allowlist,
+            6,
+        )
 
     def fill(self, label: str, value: str) -> None:
         from jev_ultrafast.browser import StalePage

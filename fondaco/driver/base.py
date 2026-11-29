@@ -132,6 +132,12 @@ class BaseBrowserDriver(ABC):
         for field_desc, value in pairs:
             await self.fill_field(field_desc, value)
 
+    async def advance_to_final_total(self) -> None:
+        """Advance the checkout (e.g. select a shipping method) until the FINAL
+        total incl. shipping/tax is shown, stopping before payment. Default no-op;
+        engines that can progress the flow override this (SPE-223)."""
+        return None
+
     # Subclass hooks — never see unguarded navigation or card fields.
     @abstractmethod
     async def _do_goto(self, url: str) -> None: ...

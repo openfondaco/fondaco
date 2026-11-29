@@ -146,6 +146,10 @@ class CheckoutConstraints:
     prefs: VaultPrefs
     approval_ttl_ms: int = 15 * 60 * 1000
     spend_context: Optional[PolicySpendContext] = None
+    # SPE-223: when True (default), advance to the payment step so the amount gate
+    # sees the FINAL total (incl. shipping/tax). When False, gate on the current
+    # checkout total (faster, but the cap is checked against a pre-shipping amount).
+    gate_on_final_total: bool = True
 
 
 @dataclass

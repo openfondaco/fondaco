@@ -33,14 +33,14 @@ def _load_policy_file(path: str) -> ParsedPolicyDocument:
     return parse_policy(data, path)
 
 
-def _load_constraints(policy_path: str | None) -> CheckoutConstraints:
+def _load_constraints(policy_path: str | None, gate_on_final_total: bool = True) -> CheckoutConstraints:
     if not policy_path:
         raise SystemExit("a policy is required: pass --policy FILE")
     policy = _load_policy_file(policy_path)
     prefs = VaultStore().load_prefs()
     if prefs is None:
         raise SystemExit("no vault prefs found — run `fondaco vault import PREFS.json` first")
-    return CheckoutConstraints(policy=[policy], prefs=prefs)
+    return CheckoutConstraints(policy=[policy], prefs=prefs, gate_on_final_total=gate_on_final_total)
 
 
 def _build_engine(engine: str = "jev"):
@@ -65,12 +65,14 @@ def main(argv: list[str] | None = None) -> int:
     p_serve = sub.add_parser("serve", help="start the MCP server on stdio")
     p_serve.add_argument("--policy")
     p_serve.add_argument("--engine", choices=["jev", "browseruse"], default="jev", help="browser engine (default: jev, falls back to browseruse)")
+    p_serve.add_argument("--no-final-total", dest="final_total", action="store_false", default=True, help="gate on the current checkout total instead of advancing for the final (post-shipping) total")
 
     p_spike = sub.add_parser("spike", help="live checkout spike on a real merchant")
     p_spike.add_argument("url")
     p_spike.add_argument("--query")
     p_spike.add_argument("--policy")
     p_spike.add_argument("--engine", choices=["jev", "browseruse"], default="jev")
+    p_spike.add_argument("--no-final-total", dest="final_total", action="store_false", default=True)
     p_spike.add_argument("--headful", action="store_true", default=True)
 
     p_policy = sub.add_parser("policy", help="policy tools")
@@ -102,7 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         from .mcp.server import serve_stdio
 
-        constraints = _load_constraints(args.policy)
+        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total)
         engine = _build_engine(args.engine)
         print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {args.engine})", file=sys.stderr)
         asyncio.run(serve_stdio(engine, lambda: constraints))
@@ -111,7 +113,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "spike":
         from .spike import run_spike
 
-        constraints = _load_constraints(args.policy)
+        constraints = _load_constraints(args.policy, gate_on_final_total=args.final_total)
         report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=args.engine))
         print(json.dumps(_to_jsonable(report), indent=2))
         return 0 if report.result.status == "RECEIPT" else 1

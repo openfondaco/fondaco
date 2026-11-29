@@ -163,6 +163,11 @@ class CheckoutEngine:
         if pairs:
             await driver.fill_fields(pairs)
 
+        # SPE-223: advance to the payment step so the gate sees the FINAL total
+        # (shipping + tax), unless the caller opted to gate on the current total.
+        if constraints.gate_on_final_total:
+            await driver.advance_to_final_total()
+
         # Step 5: select payment — prefer native; NEVER a raw-PAN form.
         methods = await driver.list_payment_methods()
         native = next((m for m in methods if m.kind in _NATIVE_KINDS), None)
