@@ -62,6 +62,7 @@ class JevOps(Protocol):
     def read_total(self) -> Optional[dict]: ...      # deterministic DOM total, fresh (SPE-221/223)
     def read_total_llm(self) -> Optional[float]: ...  # fresh LLM total (major units) — cross-check
     def advance_total(self, allowlist: list[str]) -> None: ...  # drive to payment step for the final total (SPE-223)
+    def read_payment_methods(self) -> list[dict]: ...  # DOM/actions-based payment detection (SPE-224)
     def extract(self) -> dict: ...
     def fill(self, label: str, value: str) -> None: ...
     def act_goal(self, goal: str, allowlist: list[str]) -> None: ...
@@ -153,8 +154,18 @@ class JevDriver(BaseBrowserDriver):
             self._o().fill(field_desc.label or field_desc.name, value)
 
     async def list_payment_methods(self) -> list[PaymentMethod]:
-        data = self._state if self._state is not None else self._o().extract()
-        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(data.get("payment_methods", []))]
+        # SPE-224: DOM/actions-based detection first (frame-aware, catches wallets
+        # the LLM missed). Fall back to the cached LLM read only if DOM finds none.
+        dom_methods: list[dict] = []
+        try:
+            dom_methods = self._o().read_payment_methods()
+        except Exception:
+            dom_methods = []
+        methods = dom_methods
+        if not methods:
+            data = self._state if self._state is not None else self._o().extract()
+            methods = data.get("payment_methods", [])
+        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(methods)]
 
     async def select_payment_method(self, ref: str) -> None:
         self._o().act_goal(f"Select the payment method: {ref}. Do not submit or pay.", self.allowlist)
@@ -335,6 +346,11 @@ class _LiveJevOps:
             return self._b.evaluate(TOTAL_JS)
         except Exception:
             return None
+
+    def read_payment_methods(self) -> list[dict]:
+        from .payment_extract import methods_from_actions
+        page = self._b.observe(screenshot=False)
+        return methods_from_actions(page.get("actions", []))
 
     def read_total_llm(self) -> Optional[float]:
         page = self._b.observe(screenshot=False)

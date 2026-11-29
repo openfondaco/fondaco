@@ -7,11 +7,12 @@ from fondaco.driver.no_pan_guard import PanFieldError
 
 
 class FakeOps:
-    def __init__(self, state=None, settlement=None, total=None, drive_url="https://mock.shop.test/checkout"):
+    def __init__(self, state=None, settlement=None, total=None, drive_url="https://mock.shop.test/checkout", pm=None):
         self._state = state or {}
         self._settlement = settlement or {"placed": False}
         self._total = total  # None => read_total fails, driver falls back to LLM total
         self._drive_url = drive_url
+        self._pm = pm if pm is not None else []  # DOM payment methods ([] => fall back to LLM)
         self._url = "https://mock.shop.test/checkout"
         self.calls = []
 
@@ -20,6 +21,7 @@ class FakeOps:
     def read_total(self): self.calls.append(("read_total",)); return self._total
     def read_total_llm(self): self.calls.append(("read_total_llm",)); return self._state.get("total")
     def advance_total(self, allowlist): self.calls.append(("advance_total",))
+    def read_payment_methods(self): self.calls.append(("read_payment_methods",)); return self._pm
     def extract(self): self.calls.append(("extract",)); return self._state
     def fill(self, label, value): self.calls.append(("fill", label, value))
     def act_goal(self, goal, allowlist): self.calls.append(("act_goal", goal))
@@ -36,11 +38,25 @@ STATE = {
 }
 
 
-def driver(state=STATE, settlement=None, total=None):
-    ops = FakeOps(state, settlement, total)
+def driver(state=STATE, settlement=None, total=None, pm=None):
+    ops = FakeOps(state, settlement, total, pm=pm)
     d = JevDriver(["mock.shop.test"], ops=ops)
     d.init()
     return d, ops
+
+
+async def test_payment_methods_dom_first():
+    # DOM detection (frame-aware) is preferred over the LLM read.
+    d, _ = driver(pm=[{"kind": "shop-pay", "label": "Shop Pay"}, {"kind": "paypal", "label": "PayPal"}])
+    methods = await d.list_payment_methods()
+    assert [m.kind for m in methods] == ["shop-pay", "paypal"]
+
+
+async def test_payment_methods_fall_back_to_llm_when_dom_empty():
+    d, _ = driver(pm=[])  # DOM finds nothing -> cached LLM state (shop-pay, raw-pan-form)
+    await d.goto_checkout()
+    methods = await d.list_payment_methods()
+    assert methods[0].kind == "shop-pay"
 
 
 async def test_guard_goto_off_allowlist():
