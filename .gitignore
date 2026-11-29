@@ -18,3 +18,10 @@ build/
 
 # python spike (browser-use/jev comparison)
 pyspike/
+
+# python
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+.venv/
