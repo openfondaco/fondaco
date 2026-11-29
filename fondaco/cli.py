@@ -1,0 +1,127 @@
+"""The `fondaco` CLI. Self-hosted: everything runs on the user's machine.
+
+  fondaco serve [--policy FILE]            start the MCP server (stdio)
+  fondaco spike URL [--query Q] [--policy FILE] [--headful]   live checkout spike
+  fondaco policy lint FILE                 validate a policy file (JSON or YAML)
+  fondaco vault import PREFS.json          seal shipping/contact prefs into the vault
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import dataclasses
+import json
+import sys
+from pathlib import Path
+
+from .checkout.contract import CheckoutConstraints
+from .policy.parse import ParsedPolicyDocument, parse_policy
+from .vault.prefs import prefs_from_dict
+from .vault.store import VaultStore
+
+
+def _load_policy_file(path: str) -> ParsedPolicyDocument:
+    raw = Path(path).read_text()
+    if path.endswith(".json"):
+        data = json.loads(raw)
+    else:
+        try:
+            import yaml  # optional
+        except ImportError as e:
+            raise SystemExit(f"cannot read {path}: install PyYAML (pip install pyyaml) or use a .json policy") from e
+        data = yaml.safe_load(raw)
+    return parse_policy(data, path)
+
+
+def _load_constraints(policy_path: str | None) -> CheckoutConstraints:
+    if not policy_path:
+        raise SystemExit("a policy is required: pass --policy FILE")
+    policy = _load_policy_file(policy_path)
+    prefs = VaultStore().load_prefs()
+    if prefs is None:
+        raise SystemExit("no vault prefs found — run `fondaco vault import PREFS.json` first")
+    return CheckoutConstraints(policy=[policy], prefs=prefs)
+
+
+def _build_engine():
+    from .checkout.engine import CheckoutEngine
+    from .driver.browseruse_driver import BrowserUseDriver
+
+    async def factory(allowlist, _target):
+        driver = BrowserUseDriver(allowlist, headless=False)
+        await driver.init()
+        return driver
+
+    return CheckoutEngine(factory)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="fondaco", description="Agent checkout in a real browser, under policy, human-authenticated.")
+    sub = parser.add_subparsers(dest="command")
+
+    p_serve = sub.add_parser("serve", help="start the MCP server on stdio")
+    p_serve.add_argument("--policy")
+
+    p_spike = sub.add_parser("spike", help="live checkout spike on a real merchant")
+    p_spike.add_argument("url")
+    p_spike.add_argument("--query")
+    p_spike.add_argument("--policy")
+    p_spike.add_argument("--headful", action="store_true", default=True)
+
+    p_policy = sub.add_parser("policy", help="policy tools")
+    p_policy.add_argument("action", choices=["lint"])
+    p_policy.add_argument("file")
+
+    p_vault = sub.add_parser("vault", help="vault tools")
+    p_vault.add_argument("action", choices=["import"])
+    p_vault.add_argument("file")
+
+    args = parser.parse_args(argv)
+
+    if args.command == "policy":
+        try:
+            doc = _load_policy_file(args.file)
+        except Exception as e:  # noqa: BLE001
+            print(f"INVALID: {e}", file=sys.stderr)
+            return 1
+        print(f"OK: {args.file} — default={doc.default}, {len(doc.rules)} rule(s)")
+        return 0
+
+    if args.command == "vault":
+        prefs = prefs_from_dict(json.loads(Path(args.file).read_text()))
+        store = VaultStore()
+        store.save_prefs(prefs)
+        print(f"Sealed prefs into {store.dir} (0600).")
+        return 0
+
+    if args.command == "serve":
+        from .mcp.server import serve_stdio
+
+        constraints = _load_constraints(args.policy)
+        engine = _build_engine()
+        print("[fondaco] MCP server listening on stdio (tool: checkout)", file=sys.stderr)
+        asyncio.run(serve_stdio(engine, lambda: constraints))
+        return 0
+
+    if args.command == "spike":
+        from .spike import run_spike
+
+        constraints = _load_constraints(args.policy)
+        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False))
+        print(json.dumps(_to_jsonable(report), indent=2))
+        return 0 if report.result.status == "RECEIPT" else 1
+
+    parser.print_help()
+    return 0
+
+
+def _to_jsonable(obj):
+    if dataclasses.is_dataclass(obj):
+        return {k: _to_jsonable(v) for k, v in dataclasses.asdict(obj).items()}
+    if isinstance(obj, list):
+        return [_to_jsonable(v) for v in obj]
+    return obj
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
