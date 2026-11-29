@@ -56,26 +56,31 @@ def parse_money_to_minor(s: str) -> Optional[int]:
 # never beats the real total; among equal scores the LAST wins (totals sit at the end).
 TOTAL_JS = r"""
 (() => {
-  const money = /([$£€¥])\s?(\d[\d.,]*)|(\d[\d.,]*)\s?(USD|GBP|EUR|JPY|CAD|AUD)/i;
-  const prio = [[/grand total/i,5],[/order total/i,4],[/total due|amount due|amount to pay|you pay|to pay/i,4],[/\btotal\b/i,3]];
-  const text = (document.body && document.body.innerText) || '';
-  const lines = text.split('\n').map(l => l.trim());
-  let best = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].length > 120) continue;
-    const mm = lines[i].match(money);
+  const money = /([$£€¥])\s?\d[\d.,]*|\d[\d.,]*\s?(USD|GBP|EUR|JPY|CAD|AUD)/i;
+  const promo = /free shipping|unlock|away|spend|you saved|save|remaining|to go|earn|reward|gift card|threshold|discount|off\b|estimated/i;
+  const out = [];
+  let order = 0;
+  for (const el of document.querySelectorAll('*')) {
+    if (el.children.length > 0) continue;                 // leaf elements only
+    const t = (el.textContent || '').trim();
+    if (t.length > 40) continue;
+    const mm = t.match(money);
     if (!mm) continue;
-    // Skip promo / threshold / savings lines that mention money + "total"-ish words.
-    const promo = /free shipping|unlock|away|spend|you saved|save|remaining|to go|earn|reward|gift card|threshold|discount|off\b/i;
-    let score = 0, label = '';
-    for (let j = Math.max(0, i - 2); j <= i; j++) {
-      if (/\bsubtotal\b/i.test(lines[j])) { score = -100; break; }   // this amount is a subtotal; skip
-      if (promo.test(lines[j])) { score = -100; break; }
-      for (const [re, s] of prio) if (re.test(lines[j]) && s > score) { score = s; label = lines[j]; }
+    // Climb ancestors to find a total-labelled row/container around this amount.
+    let node = el, score = 0, label = '';
+    for (let up = 0; up < 5 && node; up++, node = node.parentElement) {
+      const row = (node.textContent || '').trim();
+      if (row.length > 220) break;
+      if (promo.test(row)) { score = -100; break; }
+      if (/\bsubtotal\b/i.test(row) && !/grand total|order total/i.test(row)) { score = -100; break; }
+      if (/grand total/i.test(row)) { score = 5; label = row; break; }
+      if (/order total|total due|amount due|\btotal\b/i.test(row)) { if (score < 3) { score = 3; label = row; } }
     }
-    if (score < 3) continue;
-    if (!best || score >= best.score) best = { score, label: (label + ' | ' + lines[i]).trim(), amount: mm[0], currency: mm[1] || mm[4] || '' };
+    if (score >= 3) out.push({ score, amount: mm[0], label: label.slice(0, 60), order: order++ });
   }
-  return best;
+  // Highest score wins; among ties, the last in document order (totals sit at the end).
+  out.sort((a, b) => a.score - b.score || a.order - b.order);
+  const best = out[out.length - 1];
+  return best ? { amount: best.amount, currency: (best.amount.match(/[$£€¥]/) || [''])[0], label: best.label, score: best.score } : null;
 })()
 """

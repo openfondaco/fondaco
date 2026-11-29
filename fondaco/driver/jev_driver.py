@@ -59,7 +59,8 @@ class JevOps(Protocol):
     """Low-level jev mechanics, injectable so JevDriver is unit-testable without jev."""
     def start(self, url: str) -> None: ...
     def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str: ...
-    def read_total(self) -> Optional[dict]: ...  # deterministic DOM total (SPE-221)
+    def read_total(self) -> Optional[dict]: ...      # deterministic DOM total, fresh (SPE-221/223)
+    def read_total_llm(self) -> Optional[float]: ...  # fresh LLM total (major units) — cross-check
     def extract(self) -> dict: ...
     def fill(self, label: str, value: str) -> None: ...
     def act_goal(self, goal: str, allowlist: list[str]) -> None: ...
@@ -152,16 +153,23 @@ class JevDriver(BaseBrowserDriver):
         if getattr(self, "_reached_checkout", True) is False:
             return OrderSummary(merchant_domain=_host(self.current_url()), currency="USD", total=0, line_items=[])
         data = self._state if self._state is not None else self._o().extract()
-        # SPE-221: deterministic DOM total for the amount gate. The LLM total is
-        # only a fallback; total<=0 makes the orchestrator pause to the human.
+        # SPE-221/223: the gate's amount must be the CURRENT (post-fills) total, read
+        # fresh from two independent sources — deterministic DOM + a fresh LLM read —
+        # and used only when they agree. line_items/fields/methods come from the
+        # reach-time cache; only the total is re-read fresh here.
         from .total_extract import detect_currency, parse_money_to_minor
         dom = None
         try:
             dom = self._o().read_total()
         except Exception:
             dom = None
+        llm_major = None
+        try:
+            llm_major = self._o().read_total_llm()
+        except Exception:
+            llm_major = None
         dom_total = parse_money_to_minor(_s(dom.get("amount"))) if dom and dom.get("amount") else None
-        llm_total = _minor(data.get("total")) or None
+        llm_total = _minor(llm_major) if llm_major else (_minor(data.get("total")) or None)
         currency = ""
         if dom and dom.get("amount"):
             currency = detect_currency(_s(dom.get("currency")) + " " + _s(dom.get("amount")) + " " + _s(dom.get("label"))) or ""
@@ -301,6 +309,18 @@ class _LiveJevOps:
         from .total_extract import TOTAL_JS
         try:
             return self._b.evaluate(TOTAL_JS)
+        except Exception:
+            return None
+
+    def read_total_llm(self) -> Optional[float]:
+        page = self._b.observe(screenshot=False)
+        text = (page.get("text") or "")[:4000]
+        prompt = ("Return STRICT JSON {\"total\": <number>} where total is the FINAL order grand total shown on this "
+                  "checkout page, as a decimal in MAJOR currency units (e.g. 17.42 for $17.42 — never cents, never a "
+                  "subtotal, shipping-threshold, or savings figure).")
+        try:
+            d = json.loads(self._text_model(prompt, text))
+            return float(d.get("total"))
         except Exception:
             return None
 
