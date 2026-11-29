@@ -113,14 +113,24 @@ class BaseBrowserDriver(ABC):
     def current_url(self) -> str:
         return self._url
 
-    async def fill_field(self, field_desc: FieldDescriptor, value: str) -> None:
+    def _guard_field(self, field_desc: FieldDescriptor) -> None:
         # The safety spine. Concatenate every signal so a card/CVV field is caught
-        # no matter which attribute reveals it.
+        # no matter which attribute reveals it. Shared by fill_field + fill_fields.
         descriptor = " ".join(
             s for s in (field_desc.name, field_desc.label, field_desc.selector, field_desc.autocomplete, field_desc.placeholder, field_desc.pref_key) if s
         )
         assert_not_card_field(descriptor)
+
+    async def fill_field(self, field_desc: FieldDescriptor, value: str) -> None:
+        self._guard_field(field_desc)
         await self._do_fill_field(field_desc, value)
+
+    async def fill_fields(self, pairs: list[tuple["FieldDescriptor", str]]) -> None:
+        """Fill several fields. Default: a guarded loop. Drivers that can batch
+        (e.g. one browser-use task) override this. Every pair is still guarded —
+        a card/CVV field raises before anything is typed (SPE-210)."""
+        for field_desc, value in pairs:
+            await self.fill_field(field_desc, value)
 
     # Subclass hooks — never see unguarded navigation or card fields.
     @abstractmethod

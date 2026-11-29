@@ -147,7 +147,10 @@ class CheckoutEngine:
         # Step 3: go to checkout.
         await driver.goto_checkout()
 
-        # Step 4: fill forms from vault prefs — never invent data.
+        # Step 4: fill forms from vault prefs — never invent data. Resolve ALL
+        # required fields first (pausing on any missing pref), then fill them in
+        # one batched driver call (SPE-210); the no-PAN guard still fires per field.
+        pairs: list[tuple] = []
         for fld in await driver.required_fields():
             if not fld.required:
                 continue
@@ -156,7 +159,9 @@ class CheckoutEngine:
             value = resolve_pref(constraints.prefs, fld.pref_key)
             if not value:
                 return manual(key, "missing_field", f"no vault pref for required field '{fld.name}' ({fld.pref_key})")
-            await driver.fill_field(fld, value)
+            pairs.append((fld, value))
+        if pairs:
+            await driver.fill_fields(pairs)
 
         # Step 5: select payment — prefer native; NEVER a raw-PAN form.
         methods = await driver.list_payment_methods()

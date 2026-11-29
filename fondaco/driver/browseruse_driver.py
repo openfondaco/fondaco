@@ -99,6 +99,20 @@ class _Settlement(BaseModel):
     current_url: str = ""
 
 
+class _CheckoutState(BaseModel):
+    """One combined read taken once the checkout page is reached (SPE-210): the
+    order summary + required fields + payment methods in a single agent task,
+    instead of three separate extractions."""
+
+    current_url: str = ""
+    merchant_domain: str = ""
+    currency: str = "USD"
+    total: float = 0
+    line_items: list[_LineItem] = []
+    required_fields: list[_Field] = []
+    payment_methods: list[_PayMethod] = []
+
+
 Runner = Callable[[str, type], Awaitable[dict]]
 
 _KINDS: dict[str, PaymentMethodKind] = {
@@ -131,6 +145,8 @@ class BrowserUseDriver(BaseBrowserDriver):
         self._max_steps = max_steps
         self._runner = runner  # test seam: bypass browser-use
         self._browser = None
+        self._pending_ref: Optional[str] = None
+        self._state: Optional[dict] = None  # cached combined checkout-page read (SPE-210)
 
     async def init(self) -> None:
         if self._runner is not None:
@@ -188,44 +204,64 @@ class BrowserUseDriver(BaseBrowserDriver):
         return out
 
     async def add_to_cart(self, ref: str) -> None:
-        if ref.startswith("http"):
-            await self.goto(ref)  # guarded
-        await self._run("Add this product to the cart or bag. If a size/variant is required, pick an available one. Report current_url.", _Ack)
+        # No agent run here — the single goto_checkout task does the adding +
+        # navigation + extraction in one pass (SPE-210). Just record the target.
+        self._pending_ref = ref
 
     async def goto_checkout(self) -> None:
-        await self._run(
-            "Open the cart/bag and proceed to the merchant's OWN checkout page. If the checkout button redirects to a "
-            "third-party wallet domain (e.g. shop.app), do not follow it — instead navigate to the merchant's first-party "
-            "hosted checkout (e.g. its checkout URL with skip_shop_pay=true). Stop on the checkout page; do not enter "
-            "payment details. Report current_url.",
-            _Ack,
+        # THE collapsed task: add to cart, reach the merchant's first-party
+        # checkout, and read the order summary + required fields + payment methods
+        # all at once. One agent run replaces add_to_cart + goto_checkout +
+        # required_fields + list_payment_methods + extract_order_summary.
+        data = await self._run(
+            "Add the current product to the cart/bag (pick an available size/variant if required). Then open the "
+            "cart and proceed to the merchant's OWN checkout page. If the checkout button redirects to a third-party "
+            "wallet domain (e.g. shop.app), do NOT follow it — instead navigate to the merchant's first-party hosted "
+            "checkout (e.g. its checkout URL with skip_shop_pay=true). Once on the checkout page, WITHOUT entering any "
+            "data or paying, read and return: merchant_domain, currency (ISO 4217), total (grand total), line_items "
+            "(title, qty, amount), required_fields (name, label, and a pref_key from shipping.name, shipping.line1, "
+            "shipping.line2, shipping.city, shipping.state, shipping.postal_code, shipping.country, contact.email, "
+            "contact.phone), and payment_methods (kind in apple-pay/shop-pay/google-pay/paypal/link/saved-card/"
+            "raw-pan-form/other, and label). Populate current_url.",
+            _CheckoutState,
         )
+        self._state = data
 
     async def required_fields(self) -> list[FieldDescriptor]:
-        data = await self._run(
+        data = self._state if self._state is not None else await self._run(
             "List the required shipping/contact input fields as fields[], each with name, label, and a pref_key from: "
             "shipping.name, shipping.line1, shipping.line2, shipping.city, shipping.state, shipping.postal_code, "
             "shipping.country, contact.email, contact.phone. Populate current_url. Do not fill anything.",
             _RequiredFields,
         )
+        fields = data.get("required_fields", data.get("fields", []))
         return [
             FieldDescriptor(name=_s(f.get("name")) or _s(f.get("label")), label=_s(f.get("label")) or None, required=f.get("required", True), pref_key=_s(f.get("pref_key")) or None)
-            for f in data.get("fields", [])
+            for f in fields
         ]
 
+    async def fill_fields(self, pairs: list[tuple[FieldDescriptor, str]]) -> None:
+        # Batch all fills into one agent task (SPE-210). Guard every field first —
+        # a card/CVV field raises before anything is typed.
+        for field_desc, _ in pairs:
+            self._guard_field(field_desc)
+        listing = "; ".join(f'"{f.label or f.name}" = "{v}"' for f, v in pairs)
+        await self._run(f"On the checkout form, fill these fields exactly: {listing}. Do not submit or pay. Report current_url.", _Ack)
+
     async def list_payment_methods(self) -> list[PaymentMethod]:
-        data = await self._run(
+        data = self._state if self._state is not None else await self._run(
             "List the payment methods/buttons as methods[], each with kind (apple-pay, shop-pay, google-pay, paypal, "
             "link, saved-card, raw-pan-form, other) and a label. Populate current_url. Do not select anything.",
             _PaymentMethods,
         )
-        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(data.get("methods", []))]
+        methods = data.get("payment_methods", data.get("methods", []))
+        return [PaymentMethod(ref=_s(m.get("label")) or f"pm-{i}", kind=_KINDS.get(_s(m.get("kind")), "other"), label=_s(m.get("label")) or _s(m.get("kind"))) for i, m in enumerate(methods)]
 
     async def select_payment_method(self, ref: str) -> None:
         await self._run(f"Select the payment method: {ref}. Do not submit or pay. Report current_url.", _Ack)
 
     async def extract_order_summary(self) -> OrderSummary:
-        data = await self._run(
+        data = self._state if self._state is not None else await self._run(
             "Read the order/cart summary: merchant_domain, currency (ISO 4217), total (grand total), line_items "
             "(title, qty, amount). Populate current_url. Do not pay.",
             _OrderSummary,

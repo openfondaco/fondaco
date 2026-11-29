@@ -64,10 +64,51 @@ async def test_settlement_settled():
 
 
 async def test_current_url_tracks_runner():
-    d, _ = make_driver({"_Ack": {"current_url": "https://mock.shop.test/checkout"}})
+    d, _ = make_driver({"_CheckoutState": {"current_url": "https://mock.shop.test/checkout"}})
     await d.init()
     await d.goto_checkout()
     assert d.current_url() == "https://mock.shop.test/checkout"
+
+
+async def test_goto_checkout_collapses_into_one_cached_read():
+    # One combined checkout-page read; the three extractions then hit the cache
+    # and do NOT run the agent again (SPE-210).
+    state = {
+        "current_url": "https://mock.shop.test/checkout",
+        "merchant_domain": "mock.shop.test",
+        "currency": "USD",
+        "total": 29.99,
+        "line_items": [{"title": "Blue Widget", "qty": 1, "amount": 24.99}],
+        "required_fields": [{"name": "email", "label": "Email", "pref_key": "contact.email", "required": True}],
+        "payment_methods": [{"kind": "shop-pay", "label": "Shop Pay"}],
+    }
+    d, calls = make_driver({"_CheckoutState": state})
+    await d.init()
+    await d.goto_checkout()
+    runs_after_nav = len(calls)
+
+    fields = await d.required_fields()
+    methods = await d.list_payment_methods()
+    summary = await d.extract_order_summary()
+
+    assert len(calls) == runs_after_nav  # no extra agent runs — all from cache
+    assert fields[0].pref_key == "contact.email"
+    assert methods[0].kind == "shop-pay"
+    assert summary.total == 2999
+
+
+async def test_fill_fields_single_task_and_guards():
+    d, calls = make_driver()
+    await d.init()
+    await d.fill_fields([(_fd("email"), "ada@example.com"), (_fd("city"), "London")])
+    assert len(calls) == 1  # both fills in one agent task
+
+    # a card field is refused before any task runs
+    d2, calls2 = make_driver()
+    await d2.init()
+    with pytest.raises(PanFieldError):
+        await d2.fill_fields([(_fd("email"), "x"), (_fd("cardNumber"), "4111")])
+    assert calls2 == []
 
 
 def _fd(name):
