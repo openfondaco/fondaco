@@ -7,15 +7,16 @@ from fondaco.driver.no_pan_guard import PanFieldError
 
 
 class FakeOps:
-    def __init__(self, state=None, settlement=None, total=None):
+    def __init__(self, state=None, settlement=None, total=None, drive_url="https://mock.shop.test/checkout"):
         self._state = state or {}
         self._settlement = settlement or {"placed": False}
         self._total = total  # None => read_total fails, driver falls back to LLM total
+        self._drive_url = drive_url
         self._url = "https://mock.shop.test/checkout"
         self.calls = []
 
     def start(self, url): self._url = url; self.calls.append(("start", url))
-    def drive(self, goal, stop, allowlist, max_steps): self.calls.append(("drive", goal)); self._url = "https://mock.shop.test/checkout"; return self._url
+    def drive(self, goal, stop, allowlist, max_steps): self.calls.append(("drive", goal)); self._url = self._drive_url; return self._drive_url
     def read_total(self): self.calls.append(("read_total",)); return self._total
     def extract(self): self.calls.append(("extract",)); return self._state
     def fill(self, label, value): self.calls.append(("fill", label, value))
@@ -93,3 +94,13 @@ async def test_falls_back_to_llm_total_when_dom_fails():
     await d.goto_checkout()
     s = await d.extract_order_summary()
     assert s.total == 2999  # from STATE's 29.99
+
+
+async def test_not_reaching_checkout_yields_zero_total():
+    # Drive stalled on the product page -> never gate on a wrong-page amount.
+    ops = FakeOps(STATE, total={"amount": "$10.00"}, drive_url="https://www.shop.test/products/x")
+    d = JevDriver(["**.shop.test", "shop.test"], ops=ops)
+    d.init()
+    await d.goto_checkout()
+    s = await d.extract_order_summary()
+    assert s.total == 0  # -> orchestrator returns NEEDS_MANUAL(total_unreadable)

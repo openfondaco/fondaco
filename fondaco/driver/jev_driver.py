@@ -120,7 +120,11 @@ class JevDriver(BaseBrowserDriver):
             self._max_steps,
         )
         self._url = final
-        self._state = self._o().extract()  # one combined read, cached (SPE-210 style)
+        # Safety (SPE-221): only extract/gate if we actually reached a checkout
+        # page. If the drive stalled (e.g. still on the product page), do NOT read
+        # a total off the wrong page — leave state empty so the orchestrator pauses.
+        self._reached_checkout = any(s in final.lower() for s in ("checkout", "/payment", "shipping"))
+        self._state = self._o().extract() if self._reached_checkout else {}
 
     async def required_fields(self) -> list[FieldDescriptor]:
         data = self._state if self._state is not None else self._o().extract()
@@ -143,6 +147,10 @@ class JevDriver(BaseBrowserDriver):
         self._o().act_goal(f"Select the payment method: {ref}. Do not submit or pay.", self.allowlist)
 
     async def extract_order_summary(self) -> OrderSummary:
+        # If we never confirmed a checkout page, return total 0 so the orchestrator
+        # pauses (NEEDS_MANUAL) instead of gating on a wrong-page amount.
+        if getattr(self, "_reached_checkout", True) is False:
+            return OrderSummary(merchant_domain=_host(self.current_url()), currency="USD", total=0, line_items=[])
         data = self._state if self._state is not None else self._o().extract()
         # SPE-221: deterministic DOM total for the amount gate. The LLM total is
         # only a fallback; total<=0 makes the orchestrator pause to the human.
