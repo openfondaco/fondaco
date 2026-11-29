@@ -25,3 +25,6 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 .venv/
+
+# learned merchant flows (SPE-215)
+.fondaco/

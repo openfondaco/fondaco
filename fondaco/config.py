@@ -17,6 +17,8 @@ class Config:
     fallback: Optional[str] = "browseruse"
     cdp_url: str = "http://localhost:9222"
     gate_on_final_total: bool = True
+    flow_cache: bool = True          # replay learned merchant navigation (SPE-215)
+    flows_dir: Optional[str] = None  # where learned flows are stored (default ~/.fondaco/flows)
     profile: Optional[str] = None
     card: Optional[str] = None
     policy: Optional[str] = None

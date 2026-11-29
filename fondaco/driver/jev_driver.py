@@ -72,17 +72,19 @@ class JevOps(Protocol):
 
 
 class JevDriver(BaseBrowserDriver):
-    def __init__(self, allowlist: list[str], *, ops: Optional[JevOps] = None, cdp_url: str = "http://localhost:9222", model: Optional[str] = None, max_steps: int = 14) -> None:
+    def __init__(self, allowlist: list[str], *, ops: Optional[JevOps] = None, cdp_url: str = "http://localhost:9222", model: Optional[str] = None, max_steps: int = 14, flow_cache: bool = True, flows_dir: Optional[str] = None) -> None:
         super().__init__(allowlist)
         self._ops = ops
         self._cdp_url = cdp_url
         self._model = model
         self._max_steps = max_steps
+        self._flow_cache = flow_cache
+        self._flows_dir = flows_dir
         self._state: Optional[dict] = None
 
     def init(self) -> None:
         if self._ops is None:
-            self._ops = _LiveJevOps(self._cdp_url, self._model)
+            self._ops = _LiveJevOps(self._cdp_url, self._model, flow_cache=self._flow_cache, flows_dir=self._flows_dir)
 
     def _o(self) -> JevOps:
         if self._ops is None:
@@ -244,11 +246,14 @@ class JevDriver(BaseBrowserDriver):
 # ---- live jev mechanics (imported only when actually driving) --------------
 
 class _LiveJevOps:
-    def __init__(self, cdp_url: str, model: Optional[str]) -> None:
+    def __init__(self, cdp_url: str, model: Optional[str], flow_cache: bool = True, flows_dir: Optional[str] = None) -> None:
         _load_dotenv()
         os.environ.setdefault("BU_CDP_URL", cdp_url)
         self._model = model or os.environ.get("TEXT_MODEL", "google/gemini-2.5-flash-lite")
         self._b = None
+        from .flow_cache import FlowCache
+        self._cache = FlowCache(flows_dir, enabled=flow_cache)
+        self._domain = ""
 
     def _browser(self, url: Optional[str] = None):
         import jev_ultrafast as j
@@ -259,6 +264,7 @@ class _LiveJevOps:
     def start(self, url: str) -> None:
         import jev_ultrafast as j
         self._b = j.Browser(url)
+        self._domain = _host(url)  # flow cache key
         time.sleep(1.5)
 
     def _click_through(self, action: dict) -> None:
@@ -278,6 +284,8 @@ class _LiveJevOps:
     def drive(self, goal: str, stop_substrings: list[str], allowlist: list[str], max_steps: int) -> str:
         from jev_ultrafast.browser import StalePage
         from jev_ultrafast.model import choose
+        from .flow_cache import flow_signature, goal_key, match_action
+        gk = goal_key(goal)
         history: list[dict] = []
         stale = 0
         for _ in range(max_steps):
@@ -285,12 +293,32 @@ class _LiveJevOps:
             url = page["url"]
             if any(s in url for s in stop_substrings):
                 return url
-            assert_navigation_allowed(url, allowlist)  # choke point #1, in-loop
-            dec = choose(page, goal, history)
-            choice, op = dec["choice"], dec["operation"]
-            if choice in ("DONE", "BLOCKED"):
-                return url
-            action = next((a for a in page["actions"] if a["id"] == choice), None)
+            assert_navigation_allowed(url, allowlist)  # choke point #1, in-loop (replayed or not)
+            sig = flow_signature(url, page["actions"], gk)
+            cached = self._cache.get(self._domain, sig)
+            op = None
+            action = None
+            from_cache = False
+            if cached:  # SPE-215: replay the learned step, no model.choose call
+                op = cached.get("operation")
+                if op in ("DONE", "BLOCKED"):
+                    return url
+                if op in ("SCROLL_DOWN", "WAIT"):
+                    from_cache = True
+                else:
+                    action = match_action(page["actions"], cached)
+                    from_cache = action is not None
+            if not from_cache:
+                dec = choose(page, goal, history)
+                choice, op = dec["choice"], dec["operation"]
+                if choice in ("DONE", "BLOCKED"):
+                    self._cache.put(self._domain, sig, {"operation": choice})
+                    return url
+                action = next((a for a in page["actions"] if a["id"] == choice), None)
+                self._cache.put(self._domain, sig, {"operation": op, "label": (action.get("label") if action else ""), "kind": (action.get("kind") if action else None)})
+            if os.environ.get("FONDACO_DEBUG"):
+                import sys
+                print(f"[flow] {'REPLAY' if from_cache else 'choose'} op={op} label={(action or {}).get('label', '') if action else ''!r}", file=sys.stderr)
             try:
                 if op == "SCROLL_DOWN":
                     self._b.evaluate("window.scrollBy(0, 700)")

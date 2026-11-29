@@ -39,6 +39,8 @@ async def run_spike(
     engine_name: str = "jev",
     cdp_url: str = "http://localhost:9222",
     fallback: Optional[str] = "browseruse",
+    flow_cache: bool = True,
+    flows_dir: Optional[str] = None,
     wait_for_human: Optional[Callable[[], Awaitable[None]]] = None,
     log: Callable[[str], None] = print,
 ) -> SpikeReport:
@@ -52,6 +54,8 @@ async def run_spike(
             fallback=fallback if fallback and fallback != engine_name else None,
             headless=headless,
             cdp_url=cdp_url,
+            flow_cache=flow_cache,
+            flows_dir=flows_dir,
             log=log,
         )
         engine = CheckoutEngine(factory)

@@ -36,11 +36,11 @@ def _jev_ready(cdp_url: str) -> None:
         raise EngineUnavailable(f"jev: no CDP browser at {cdp_url} ({e})")
 
 
-async def build_driver(engine: str, allowlist: list[str], *, headless: bool = False, cdp_url: str = "http://localhost:9222") -> BaseBrowserDriver:
+async def build_driver(engine: str, allowlist: list[str], *, headless: bool = False, cdp_url: str = "http://localhost:9222", flow_cache: bool = True, flows_dir: Optional[str] = None) -> BaseBrowserDriver:
     if engine == "jev":
         _jev_ready(cdp_url)
         from .jev_driver import JevDriver
-        d = JevDriver(allowlist, cdp_url=cdp_url)
+        d = JevDriver(allowlist, cdp_url=cdp_url, flow_cache=flow_cache, flows_dir=flows_dir)
         d.init()
         return d
     if engine == "browseruse":
@@ -60,6 +60,8 @@ def make_driver_factory(
     *,
     headless: bool = False,
     cdp_url: str = "http://localhost:9222",
+    flow_cache: bool = True,
+    flows_dir: Optional[str] = None,
     builder=build_driver,
     log: Optional[Callable[[str], None]] = None,
 ) -> DriverFactory:
@@ -68,12 +70,12 @@ def make_driver_factory(
 
     async def factory(allowlist: list[str], _target: object) -> BaseBrowserDriver:
         try:
-            return await builder(primary, allowlist, headless=headless, cdp_url=cdp_url)
+            return await builder(primary, allowlist, headless=headless, cdp_url=cdp_url, flow_cache=flow_cache, flows_dir=flows_dir)
         except Exception as e:  # noqa: BLE001
             if fallback is None or fallback == primary:
                 raise
             if log:
                 log(f"[engine] primary '{primary}' unavailable ({e}); falling back to '{fallback}'")
-            return await builder(fallback, allowlist, headless=headless, cdp_url=cdp_url)
+            return await builder(fallback, allowlist, headless=headless, cdp_url=cdp_url, flow_cache=flow_cache, flows_dir=flows_dir)
 
     return factory

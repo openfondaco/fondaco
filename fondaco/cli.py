@@ -51,7 +51,7 @@ def _load_constraints(policy_path: str | None, gate_on_final_total: bool = True,
     return CheckoutConstraints(policy=[policy], prefs=prefs, gate_on_final_total=gate_on_final_total)
 
 
-def _build_engine(engine: str = "jev", fallback: str | None = "browseruse", cdp_url: str = "http://localhost:9222"):
+def _build_engine(engine: str = "jev", fallback: str | None = "browseruse", cdp_url: str = "http://localhost:9222", flow_cache: bool = True, flows_dir: str | None = None):
     import sys
 
     from .checkout.engine import CheckoutEngine
@@ -62,6 +62,8 @@ def _build_engine(engine: str = "jev", fallback: str | None = "browseruse", cdp_
         fallback=fallback if fallback and fallback != engine else None,
         headless=False,
         cdp_url=cdp_url,
+        flow_cache=flow_cache,
+        flows_dir=flows_dir,
         log=lambda m: print(m, file=sys.stderr),
     )
     return CheckoutEngine(factory)
@@ -151,14 +153,14 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "serve":
             from .mcp.server import serve_stdio
 
-            engine_obj = _build_engine(engine, cfg.fallback, cfg.cdp_url)
+            engine_obj = _build_engine(engine, cfg.fallback, cfg.cdp_url, cfg.flow_cache, cfg.flows_dir)
             print(f"[fondaco] MCP server listening on stdio (tool: checkout, engine: {engine})", file=sys.stderr)
             asyncio.run(serve_stdio(engine_obj, lambda: constraints))
             return 0
 
         from .spike import run_spike
 
-        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=engine, cdp_url=cfg.cdp_url, fallback=cfg.fallback))
+        report = asyncio.run(run_spike(args.url, constraints, query=args.query, headless=False, engine_name=engine, cdp_url=cfg.cdp_url, fallback=cfg.fallback, flow_cache=cfg.flow_cache, flows_dir=cfg.flows_dir))
         print(json.dumps(_to_jsonable(report), indent=2))
         return 0 if report.result.status == "RECEIPT" else 1
 
