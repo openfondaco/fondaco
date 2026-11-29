@@ -35,7 +35,7 @@ interface PwPage {
   goto(url: string, opts?: unknown): Promise<unknown>;
   url(): string;
   route?(pattern: string, handler: (route: PwRoute) => unknown): Promise<void>;
-  locator?(selector: string): { fill(value: string): Promise<void> };
+  locator?(selector: string): { fill(value: string): Promise<void>; click(opts?: unknown): Promise<void> };
 }
 interface StagehandBrowserLike {
   context: { pages(): Promise<PwPage[]> | PwPage[]; newPage?(): Promise<PwPage> };
@@ -135,12 +135,20 @@ export class StagehandDriver extends BaseBrowserDriver {
     await this.sh().act(`Fill the "${field.label ?? field.name}" field with "${value}"`);
   }
 
+  // Stagehand v4's page.url() is async (RPC); currentUrl() must stay sync per the
+  // BrowserDriver contract, so we return a cached value refreshed by resolveUrl().
   override currentUrl(): string {
+    return this.url;
+  }
+
+  private async resolveUrl(): Promise<string> {
     try {
-      return this.pg ? this.page().url() : this.url;
+      const u = await Promise.resolve(this.page().url() as unknown as string | Promise<string>);
+      if (typeof u === "string" && u) this.url = u;
     } catch {
-      return this.url;
+      /* keep the last known url */
     }
+    return this.url;
   }
 
   async search(query: string): Promise<void> {
@@ -169,8 +177,60 @@ export class StagehandDriver extends BaseBrowserDriver {
   }
 
   async gotoCheckout(): Promise<void> {
-    await this.sh().act("Go to the cart and proceed to the checkout page");
-    this.url = this.currentUrl();
+    // 1) NL path: open the cart drawer and click the checkout button.
+    await this.sh().act("Open the shopping bag or cart drawer if it is not already open");
+    await this.sh().act("Click the 'Checkout' or 'Checkout securely' button to navigate to the checkout page");
+    await this.waitForUrl(/checkout/i, 6000);
+
+    // 2) Deterministic fallback: a vague click often just toggles the drawer, so
+    //    if we're not on a checkout URL, navigate to the cart page (Shopify et al.
+    //    expose /cart) and click the checkout button from there.
+    if (!/checkout/i.test(await this.resolveUrl())) {
+      const origin = this.originOf(this.currentUrl());
+      if (origin) {
+        await this.goto(`${origin}/cart`); // guarded by the allowlist
+        // Prefer a precise observe→selector→click over a vague NL click.
+        if (!(await this.clickObserved("the primary checkout button that proceeds to payment"))) {
+          await this.sh().act("Click the main 'Check out' button to go to the checkout page");
+        }
+        await this.waitForUrl(/checkout/i, 12000);
+      }
+    }
+    await new Promise((r) => setTimeout(r, 2000)); // let the checkout page settle
+    await this.resolveUrl();
+  }
+
+  /** Observe an element, then click its real selector directly. Returns true if clicked. */
+  private async clickObserved(description: string): Promise<boolean> {
+    try {
+      const { data } = await this.sh().observe(description);
+      const selector = data?.[0]?.selector;
+      if (selector && typeof this.page().locator === "function") {
+        await this.page().locator!(selector).click();
+        return true;
+      }
+    } catch {
+      /* fall through to NL */
+    }
+    return false;
+  }
+
+  private originOf(url: string): string | undefined {
+    try {
+      const u = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+      return new URL(u).origin;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Poll the live (async) url until it matches, or timeout (checkout navs are async). */
+  private async waitForUrl(re: RegExp, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (re.test(await this.resolveUrl())) return;
+      await new Promise((r) => setTimeout(r, 400));
+    }
   }
 
   async requiredFields(): Promise<FieldDescriptor[]> {

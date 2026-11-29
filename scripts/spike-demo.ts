@@ -50,6 +50,8 @@ const res = await engine.checkout({
 });
 
 console.error("\n[demo] === RESULT ===");
+const finalUrl = openDrivers[0]?.currentUrl() ?? "(unknown)";
+console.error(`[demo] browser is now on: ${finalUrl}`);
 console.error(`[demo] status: ${res.status} / next_action: ${(res as { next_action: string }).next_action}`);
 if (res.status === "NEEDS_APPROVAL") {
   console.error(`[demo] APPROVAL CARD → ${res.approval.total} ${res.approval.currency} at ${res.approval.merchantDomain} (reason: ${res.approval.reason})`);
