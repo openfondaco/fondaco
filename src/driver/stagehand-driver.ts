@@ -35,6 +35,7 @@ interface PwPage {
   goto(url: string, opts?: unknown): Promise<unknown>;
   url(): string;
   route?(pattern: string, handler: (route: PwRoute) => unknown): Promise<void>;
+  waitForLoadState?(state: string, timeout?: number): Promise<void>;
   locator?(selector: string): { fill(value: string): Promise<void>; click(opts?: unknown): Promise<void> };
 }
 interface StagehandBrowserLike {
@@ -117,6 +118,7 @@ export class StagehandDriver extends BaseBrowserDriver {
         assertNavigationAllowed(req.url(), this.allowlist);
         return route.continue();
       } catch {
+        console.error(`[nav-guard] BLOCKED off-allowlist navigation → ${req.url()}`);
         return route.abort();
       }
     });
@@ -124,6 +126,37 @@ export class StagehandDriver extends BaseBrowserDriver {
 
   protected async _doGoto(url: string): Promise<void> {
     await this.page().goto(url, { waitUntil: "domcontentloaded" });
+    await this.settle();
+    await this.dismissOverlays(); // generic: clear consent/region popups that block the first click
+  }
+
+  /** Wait for the page to quiesce after a navigation / SPA transition. */
+  private async settle(delayMs = 900): Promise<void> {
+    try {
+      await this.page().waitForLoadState?.("load", 8000);
+    } catch {
+      /* best effort */
+    }
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+
+  /**
+   * Generic overlay handling — the "evaluate and decide" step for the junk that
+   * sits over the first interaction on almost every merchant: cookie/consent
+   * banners, country/region choosers, newsletter/promo modals. We OBSERVE for
+   * them (so it works on any site, iframes included) and dismiss the most
+   * privacy-preserving / least-committal option. No merchant-specific selectors.
+   */
+  private async dismissOverlays(maxRounds = 2): Promise<void> {
+    for (let round = 0; round < maxRounds; round++) {
+      const clicked = await this.clickObserved(
+        "a button that dismisses an overlay blocking the page: a cookie banner's reject/necessary-only/accept button, " +
+          "a country or region chooser's confirm or close button, or a newsletter/promo modal's close (X) button. " +
+          "Only the single most relevant dismiss control; nothing that navigates away."
+      );
+      if (!clicked) return;
+      await this.settle(400);
+    }
   }
 
   protected async _doFillField(field: FieldDescriptor, value: string): Promise<void> {
@@ -172,32 +205,38 @@ export class StagehandDriver extends BaseBrowserDriver {
   }
 
   async addToCart(ref: string): Promise<void> {
-    if (/^https?:\/\//i.test(ref)) await this.goto(ref); // guarded
-    await this.sh().act("Add this product to the cart/bag, selecting a default size if required");
+    if (/^https?:\/\//i.test(ref)) await this.goto(ref); // guarded; settles + clears overlays
+    await this.dismissOverlays();
+    // Some products need a size/variant chosen first — pick an available one if present (no-op otherwise).
+    await this.clickObserved("an available size, variant, or required option that must be selected before adding to cart");
+    if (!(await this.clickObserved("the add to cart / add to bag / buy button for this product"))) {
+      await this.sh().act("Add this product to the cart or bag");
+    }
+    await this.settle();
+    await this.dismissOverlays();
   }
 
   async gotoCheckout(): Promise<void> {
-    // 1) NL path: open the cart drawer and click the checkout button.
-    await this.sh().act("Open the shopping bag or cart drawer if it is not already open");
-    await this.sh().act("Click the 'Checkout' or 'Checkout securely' button to navigate to the checkout page");
-    await this.waitForUrl(/checkout/i, 6000);
-
-    // 2) Deterministic fallback: a vague click often just toggles the drawer, so
-    //    if we're not on a checkout URL, navigate to the cart page (Shopify et al.
-    //    expose /cart) and click the checkout button from there.
-    if (!/checkout/i.test(await this.resolveUrl())) {
-      const origin = this.originOf(this.currentUrl());
-      if (origin) {
-        await this.goto(`${origin}/cart`); // guarded by the allowlist
-        // Prefer a precise observe→selector→click over a vague NL click.
-        if (!(await this.clickObserved("the primary checkout button that proceeds to payment"))) {
-          await this.sh().act("Click the main 'Check out' button to go to the checkout page");
-        }
-        await this.waitForUrl(/checkout/i, 12000);
-      }
-    }
-    await new Promise((r) => setTimeout(r, 2000)); // let the checkout page settle
+    await this.dismissOverlays();
+    // A cart drawer frequently opens on add-to-cart — try to proceed to checkout
+    // directly first; otherwise open the cart (icon/link) then proceed. All via
+    // observe→click, so it works on any storefront, not one merchant.
+    if (await this.tryReachCheckout()) return;
+    await this.clickObserved("the cart or shopping-bag button/icon that opens the cart or basket");
+    await this.settle();
+    await this.dismissOverlays();
+    await this.tryReachCheckout();
     await this.resolveUrl();
+  }
+
+  /** Click whatever proceeds toward payment and confirm we actually navigated. Returns true if on a checkout URL. */
+  private async tryReachCheckout(): Promise<boolean> {
+    if (!(await this.clickObserved("the primary checkout button that proceeds to the shipping/payment step"))) {
+      await this.sh().act("Click the button that proceeds to checkout");
+    }
+    await this.waitForUrl(/checkout|payment|shipping/i, 10000);
+    await this.settle();
+    return /checkout|payment|shipping/i.test(await this.resolveUrl());
   }
 
   /** Observe an element, then click its real selector directly. Returns true if clicked. */
@@ -205,23 +244,17 @@ export class StagehandDriver extends BaseBrowserDriver {
     try {
       const { data } = await this.sh().observe(description);
       const selector = data?.[0]?.selector;
+      const tag = description.slice(0, 32);
       if (selector && typeof this.page().locator === "function") {
+        console.error(`[click] "${tag}…" → ${selector} @ ${this.currentUrl()}`);
         await this.page().locator!(selector).click();
         return true;
       }
-    } catch {
-      /* fall through to NL */
+      console.error(`[click] "${tag}…" → no element found @ ${this.currentUrl()}`);
+    } catch (e) {
+      console.error(`[click] error: ${(e as Error).message}`);
     }
     return false;
-  }
-
-  private originOf(url: string): string | undefined {
-    try {
-      const u = /^https?:\/\//i.test(url) ? url : `https://${url}`;
-      return new URL(u).origin;
-    } catch {
-      return undefined;
-    }
   }
 
   /** Poll the live (async) url until it matches, or timeout (checkout navs are async). */

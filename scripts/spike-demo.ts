@@ -28,7 +28,8 @@ const openDrivers: BrowserDriver[] = [];
 
 const engine = new CheckoutEngine({
   driverFactory: async (allowlist) => {
-    const driver = new StagehandDriver({ allowlist, headless: false });
+    // Stronger model → much better element grounding than the mini default.
+    const driver = new StagehandDriver({ allowlist, headless: false, modelName: "openai/gpt-5.4" });
     await driver.init();
     // Neutralize close() during the demo so the window stays open even if a
     // mid-flow step fails — we close it ourselves after a viewing pause.
