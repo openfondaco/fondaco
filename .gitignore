@@ -15,3 +15,6 @@ build/
 *.log
 .idea/
 .vscode/
+
+# python spike (browser-use/jev comparison)
+pyspike/

@@ -31,7 +31,14 @@ export interface EngineOptions {
 }
 
 const DEFAULT_APPROVAL_TTL_MS = 15 * 60 * 1000;
-const NATIVE_KINDS = new Set<PaymentMethod["kind"]>(["saved-card", "apple-pay", "link", "paypal"]);
+const NATIVE_KINDS = new Set<PaymentMethod["kind"]>([
+  "saved-card",
+  "apple-pay",
+  "shop-pay",
+  "google-pay",
+  "link",
+  "paypal"
+]);
 
 /**
  * Derive the navigation allowlist from the policy's `can` rules' merchant_domain

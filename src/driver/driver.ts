@@ -47,6 +47,8 @@ export interface OrderSummary {
 export type PaymentMethodKind =
   | "saved-card" // native saved card (no typing)
   | "apple-pay"
+  | "shop-pay"
+  | "google-pay"
   | "link"
   | "paypal"
   | "raw-pan-form" // only a blank card-number form — UNSUPPORTED (no-PAN)
