@@ -6,7 +6,7 @@ build/
 
 # env & secrets (never commit a card, token, or key)
 .env
-.env.*
+.env*
 *.pem
 .fondaco/
 
